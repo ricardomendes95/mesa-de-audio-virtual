@@ -131,6 +131,14 @@ O Electron será responsável por encapsular a aplicação como software Windows
 
 # 4. Tecnologias
 
+## Referência visual obrigatória da interface
+
+A interface da mesa **deve ser construída tomando como referência de layout a demo oficial navegável da Soundcraft Ui16**:
+
+<https://www.soundcraft.com/ui-demo/mixer.html>
+
+Antes de implementar cada tela (mesa de canais, EQ, gate, compressor, FX, RTA, master), a IA responsável deve navegar essa demo (via browser automation, quando disponível) ou receber prints do usuário, e usar o que for observado — disposição dos controles, hierarquia visual, agrupamento de canais, cores, comportamento dos faders e knobs — como base do layout, adaptando ao necessário para os recursos deste projeto. Ver `docs/context/DECISIONS.md` para o registro de decisões visuais já observadas nessa demo.
+
 ## Interface
 
 - Next.js;

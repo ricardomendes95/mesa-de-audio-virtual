@@ -24,6 +24,66 @@ Formato: data, decisão, motivo. Mais recente no topo.
 **Decisão**: a primeira entrega funcional é um PoC standalone em Rust (listar dispositivo, capturar, gain, mute, VU meter, saída física), sem IPC nem UI ainda.
 **Motivo**: os maiores riscos técnicos do projeto (captura estável de múltiplos dispositivos, sincronização, baixa latência) estão no motor de áudio, não na interface. Validar isso primeiro evita retrabalho.
 
+## 2026-08-17 — Referência visual obrigatória: demo navegável da Soundcraft Ui16
+
+**Decisão**: a UI da mesa deve ser desenhada com base no layout observado na demo oficial navegável <https://www.soundcraft.com/ui-demo/mixer.html> (não apenas na descrição textual/RTA do doc de requisitos). Antes de implementar cada tela (canais, EQ, gate/compressor, FX, RTA, master), a IA deve navegar essa demo (browser automation) ou pedir prints ao usuário, e usar disposição de controles, agrupamento, cores e comportamento de faders/knobs como referência.
+**Motivo**: pedido explícito do usuário — quer fidelidade visual/operacional à Ui16 real, não só a interpretação textual dos requisitos.
+**Status**: demo navegada em 2026-08-17 via Claude in Chrome. Observações registradas abaixo.
+
+---
+
+## Observações da demo Ui16 (navegada em 2026-08-17)
+
+Fonte: <https://www.soundcraft.com/ui-demo/mixer.html>, navegação interativa completa.
+
+### Barra superior (global, sempre visível)
+Faixa metálica horizontal com, da esquerda para a direita: logo/grid icon, abas de modo (`MIX/GAIN`, `EDIT`, `AUX SENDS`, `FX SENDS`), botão player/recorder (ícone play — abre a tela de Player/Recorder), ícone de engrenagem (Settings), indicador de status central ("* Init *"), e logo "Ui" à direita. Essa barra troca o **modo de visualização de toda a mesa**, não é por canal.
+
+### Tela principal — MIX/GAIN (visão geral de todos os canais)
+Grade de faixas de canal lado a lado, cada uma com, de cima para baixo:
+1. Valor numérico de gain/trim (dB) no topo, editável.
+2. Barra horizontal fininha (trim visual) logo abaixo do número.
+3. Botões `MUTE` e `SOLO` lado a lado.
+4. Medidor de nível vertical (VU) à esquerda da faixa, com faixas de cor (verde/amarelo/vermelho) e ponteiro de pico.
+5. Fader vertical longo (a maior parte do espaço vertical do canal), com "cap" desenhado como um botão 3D.
+6. Nome do canal e número (`CH 1`, `CH 2`...) na base, com a label do canal (ex: "LEAD VOCAL", "KICK") destacada em faixa colorida na parte inferior — a cor da label varia por canal (laranja, azul, rosa, etc.), útil para diferenciação visual rápida.
+7. Grupo/scribble strip inferior mostra também o grupo Sub (`S1`, `S2`) ao qual o canal pertence.
+
+Canais são organizados em blocos lógicos da esquerda para a direita: **canais de entrada física** (mic/instrumento) → **line inputs** → **players** (player L/R) → **retornos de FX** (FXR 1-4, coloridos igual aos sends) → **sub groups** → **master** (mais à direita, visualmente destacado/maior).
+
+### Barra lateral direita (fixa, todas as telas MIX/GAIN)
+Botões empilhados verticalmente: `INPUTS`, `FX RETURNS`, `SUB GROUPS`, `AUX MASTERS`, `VIEW GROUPS`, `MUTE GROUPS` (com grade 2x3 de botões numerados 1-6 quando ativo), `TAP TEMPO`, `MUTE ALL`, `MUTE FX`, `MORE ME`. Isso funciona como um **seletor de "banco" de canais** exibido na grade principal — clicar em `SUB GROUPS` troca a grade inteira para mostrar os subgrupos (ex: Vocals/Drums/Bass/Gtrs) em vez dos canais de entrada; `AUX MASTERS` mostra os masters de Aux 1-N.
+
+### Tela EDIT — channel strip detalhado (canal único selecionado)
+Ao clicar num canal, a view muda para edição focada naquele canal, com:
+- **Faixa de abas do canal selecionado no rodapé**: todos os nomes de canal em uma barra horizontal, o selecionado destacado — permite trocar de canal sem voltar à visão geral.
+- **Coluna à esquerda**: mini channel-strip fixo do canal atual (mute/solo, fader, VU meter) sempre visível independente da sub-aba.
+- **Sub-abas internas**: `[emulação de preamp, ex: "DigiTech"]`, `EQ`, `DYN`, `FX SENDS`, `AUX SENDS`.
+  - **Preamp/Gate/Comp (aba com nome da marca, ex. DigiTech)**: atalhos visuais (botões redondos) para módulos do canal: FX1 Reverb, FX2 Delay, FX3 Chorus, FX4 Room, HPF, Notch F., Compressor, Gate — cada um com indicador de ativo (ponto colorido). Um fader vertical central mostra o send atualmente focado (ex: "REVERB SEND -26dB"). Painel à direita simula um pedal/preamp físico (marca fictícia) com controles de Gain/Level/Bass/Mid/Treble e toggle HI-Z/ON-OFF — **isso é estético/imersivo da Ui16 real; não precisamos replicar a “pele” de hardware, mas o conceito de atalhos rápidos para os módulos do canal é valioso**.
+  - **EQ**: gráfico de curva paramétrica interativo (grade log de frequência 20Hz–22kHz no eixo X, dB -20/+20 no eixo Y), pontos arrastáveis coloridos representando `HPF`, bandas numeradas (1, 2, 3...) e um ponto especial `DS` (de-esser, com curva sino própria). Painel direito com faders de `FREQ`, `Q`, `GAIN` do ponto selecionado. Rodapé: botões `EASY EQ`, `RTA` (overlay do analisador em tempo real sobre o próprio gráfico de EQ), `DE-ESSER`, `RESET`, `BYPASS`.
+  - **DYN (Gate + Compressor)**: gráfico de transferência (eixo X entrada dB, eixo Y saída dB) com curva interativa e dois pontos arrastáveis (`T` threshold do compressor, `R` do gate/expander). Painel direito com faders verticais: `GATE`, `RATIO`, `ATTACK`, `RELEASE`, `GAIN`. Rodapé: `THRESHOLD` numérico, toggle `SOFT KNEE`/`HARD KNEE`, `RESET`, `BYPASS`.
+  - **FX SENDS** (por canal): até 4 faders de send (Reverb/Delay/Chorus/Room no exemplo, cores combinando com os retornos FXR), cada um com mute e valor em dB. Painel à direita mostra os **parâmetros globais do processador de FX selecionado** (ex: Lexicon Reverb: Time, HF Damping, Bass Gain, Lowpass/Highpass Filter) — ou seja, os sends são por canal, mas os parâmetros do efeito em si são globais/compartilhados (bus), confirmando o modelo de bus de efeito do nosso doc de requisitos.
+  - **AUX SENDS** (por canal): até 6 faders de aux send (`AUX 1`...`AUX 6`), cada um com valor dB, mute, e toggle `PRE`/`POST` (fonte pré ou pós-fader) — útil para monitor mixes independentes do master.
+
+### Tela do Master (canal Master no modo EDIT)
+Mesmas sub-abas (`EQ`, `DYN`, `FX SENDS`, `AUX SENDS`, sem a aba de preamp/gate por canal). Novidade: ícone de **link estéreo L/R** no topo da coluna do master (para linkar processamento dos dois lados). DYN do master mostra compressor/limiter geral da mesa.
+
+### Tela SHOWS (Scenes) e SNAPSHOTS
+Duas colunas lado a lado: `SHOWS` (lista com Load/New/Rename/Import/Export/Delete, + botão `CHANNEL SAFES` para proteger canais de serem sobrescritos ao carregar um show, + `MIXER RESET`) e `SNAPSHOTS` (lista com Load/Save/Rename/Delete). Confirma exatamente o modelo Scene vs Snapshot do nosso doc (seções 43-44): Show = configuração completa nomeada; Snapshot = estado rápido de restauração dentro do show atual.
+
+### Tela SETTINGS
+Abas internas: `NETWORK`, `ACCESS`, `SHOWS`, `SETTINGS`, `ABOUT`. Conteúdo de `SETTINGS`: toggles agrupados em seções (`GLOBAL`: headphones out, solo routing/mode/type, record bit depth, aux send point pre/post-processing; `GUI PERFORMANCE`: frame rate, disable rescaling/LED meters, sync entre sessões; `LOCAL`: master lock, meter quantisation, fader glow, disable VU input/peak) e uma matriz de atribuição de botões físicos F1/F2 a funções (new snapshot, update snapshot, play, record).
+
+### Tela Player/Recorder (ícone ▶ na barra superior)
+Transporte de mídia (prev/play/stop/next/record) com timer, duas colunas (`PLAYLISTS` e `FILES` dessa playlist), toggle `MANUAL`/`AUTO` de avanço de faixa, botão `CUE`, e à esquerda um mini channel-strip duplo para `PLAYER L`/`PLAYER R` (os players têm fader e VU meter próprios, como um canal normal). Mapeia diretamente para o nosso RF-17 (Gravador) — vale reaproveitar esse layout de transporte + lista de arquivos para a tela de gravações.
+
+### Implicações de design para o nosso projeto
+- Adotar o padrão de **duas visões**: uma grade "overview" (MIX/GAIN, equivalente à seção 22 do doc) com todos os canais lado a lado mostrando só fader/mute/solo/VU/nome, e uma **visão de canal focado** (EDIT) com sub-abas para EQ/DYN(Gate+Comp)/FX Sends/Aux Sends — evita sobrecarregar a grade principal com todos os controles ao mesmo tempo (o doc de requisitos, seção 22, mostrava tudo empilhado na mesma coluna; a demo real usa abas).
+- Gráficos interativos de EQ (curva) e DYN (transferência) com pontos arrastáveis são o padrão visual esperado, não apenas sliders numéricos.
+- Cores consistentes por canal/bus (ex: send de reverb e retorno FXR Reverb com a mesma cor) ajudam a rastrear roteamento visualmente — adotar paleta por tipo de bus (FX, Sub group, Aux) no nosso design.
+- A barra lateral de "bancos" (Inputs/FX Returns/Sub Groups/Aux Masters) é essencialmente um seletor de contexto da grade principal — equivalente no nosso app a abas/filtros acima da mesa.
+- Scenes = "Shows" (configuração completa) e Snapshots (estado rápido) devem ter telas de gerenciamento separadas mas próximas, com Load/Save/Rename/Delete/Import/Export — nosso RF-18/22/23 pode reaproveisar esse layout de duas listas lado a lado.
+
 ---
 
 ## Pendências a decidir (ainda em aberto)
@@ -32,3 +92,5 @@ Formato: data, decisão, motivo. Mais recente no topo.
 - Biblioteca de FFT para RTA. Decidir na Etapa 5.
 - Biblioteca de acesso a SQLite no lado Electron (candidata: `better-sqlite3`). Decidir na Etapa 6.
 - Formato/encoder de gravação além de WAV (MP3/FLAC). Decidir na Etapa 7.
+- ~~Navegar/observar a demo Ui16~~ — feito em 2026-08-17, ver seção acima.
+- Navegar/observar a demo Ui16 (https://www.soundcraft.com/ui-demo/mixer.html) para extrair referências de layout — pendente de acesso ao browser ou prints do usuário.

@@ -52,6 +52,10 @@ Estado em memória (Zustand, no renderer) reflete mudanças imediatas da UI; o A
 
 Status: **a definir na Etapa 2** (protocolo candidato: WebSocket local em loopback, mensagens JSON). Ver `DECISIONS.md` quando fechado. Escopo do IPC: comandos (listDevices, setGain, setMute, setEq, ...) e telemetria (meters, RTA, status de dispositivo) — nunca o stream de áudio em si.
 
+## Referência visual da UI
+
+O layout da interface (visão geral de canais, tela de canal focado com abas EQ/DYN/FX Sends/Aux Sends, tela de Scenes/Snapshots, Settings, Player/Recorder) segue o observado na demo navegável da Soundcraft Ui16 (<https://www.soundcraft.com/ui-demo/mixer.html>), não apenas o layout textual do doc de requisitos. Observações completas em `DECISIONS.md` (entrada 2026-08-17 "Referência visual obrigatória"). Consultar antes de implementar qualquer tela da Etapa 3 em diante.
+
 ## Estrutura de pastas
 
 ```text
