@@ -3,5 +3,6 @@ packages:
   - "apps/desktop/*"
   - "packages/*"
 allowBuilds:
+  better-sqlite3: true
   electron: true
   sharp: true

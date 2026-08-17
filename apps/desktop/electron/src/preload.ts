@@ -17,4 +17,12 @@ const audioEngine = {
 
 contextBridge.exposeInMainWorld("audioEngine", audioEngine);
 
+const session = {
+  save: (session: unknown) => ipcRenderer.invoke("session:save", session),
+  load: () => ipcRenderer.invoke("session:load"),
+};
+
+contextBridge.exposeInMainWorld("mixerSession", session);
+
 export type AudioEngineBridge = typeof audioEngine;
+export type MixerSessionBridge = typeof session;

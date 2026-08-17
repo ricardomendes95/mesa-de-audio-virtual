@@ -3,6 +3,8 @@ import { ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import WebSocket from "ws";
+import { openDatabase, closeDatabase } from "./db";
+import { loadCurrentSession, saveCurrentSession, PersistedSession } from "./session";
 
 const IPC_URL = "ws://127.0.0.1:47812";
 const IS_DEV = !app.isPackaged;
@@ -84,6 +86,25 @@ ipcMain.handle("engine:send", (_event, message: unknown) => {
   return { ok: false, error: "IPC desconectado do Audio Engine" };
 });
 
+ipcMain.handle("session:save", (_event, session: Omit<PersistedSession, "version">) => {
+  try {
+    saveCurrentSession(session);
+    return { ok: true };
+  } catch (e) {
+    console.error("[main] Falha ao salvar sessao:", e);
+    return { ok: false, error: String(e) };
+  }
+});
+
+ipcMain.handle("session:load", () => {
+  try {
+    return { ok: true, session: loadCurrentSession() };
+  } catch (e) {
+    console.error("[main] Falha ao carregar sessao:", e);
+    return { ok: false, error: String(e) };
+  }
+});
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1600,
@@ -104,6 +125,7 @@ function createWindow() {
 }
 
 app.whenReady().then(() => {
+  openDatabase();
   startEngineProcess();
   connectToEngine();
   createWindow();
@@ -123,4 +145,5 @@ app.on("before-quit", () => {
   if (engineProcess && !engineProcess.killed) {
     engineProcess.kill();
   }
+  closeDatabase();
 });

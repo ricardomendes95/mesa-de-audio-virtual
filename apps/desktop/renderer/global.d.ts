@@ -84,12 +84,31 @@ export type EngineEvent =
   | { type: "rta"; bands: number[] }
   | { type: "error"; message: string };
 
+export interface PersistedChannelConfig {
+  deviceId: string;
+  name: string;
+  gainDb: number;
+  muted: boolean;
+  dsp: ChannelDspSnapshot;
+}
+
+export interface PersistedSession {
+  version: number;
+  channels: PersistedChannelConfig[];
+  outputDeviceId: string | null;
+  fx: FxSnapshot;
+}
+
 declare global {
   interface Window {
     audioEngine?: {
       send: (message: unknown) => Promise<{ ok: boolean; error?: string }>;
       onEvent: (callback: (event: EngineEvent) => void) => () => void;
       onConnectionChange: (callback: (connected: boolean) => void) => () => void;
+    };
+    mixerSession?: {
+      save: (session: Omit<PersistedSession, "version">) => Promise<{ ok: boolean; error?: string }>;
+      load: () => Promise<{ ok: boolean; session: PersistedSession | null; error?: string }>;
     };
   }
 }

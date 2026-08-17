@@ -111,11 +111,18 @@ Eventos: `inputDevices`, `outputDevices`, `channels` (cada `ChannelSummary` agor
 RTA usa a crate `rustfft` (não FFTW/outras): pura Rust, sem dependência de toolchain C externo, rápida o suficiente para 1024 pontos a cada 150ms rodando numa task tokio (fora do callback de áudio).
 **Motivo**: a demo Ui16 (ver observações acima) mostra sends por canal com os parâmetros do processador sendo globais — bate com o pedido do doc de requisitos (seção 13: "efeitos serão processados em buses compartilhados"). Canais de retorno de FX dedicados (com fader/mute próprios, como os "FXR 1-4" observados na demo) ficam para uma iteração futura quando fizer sentido controlar o nível de retorno de cada efeito independentemente — hoje o retorno vai direto pro Master sem controle de nível próprio (além do que os sends já implicam).
 
+## 2026-08-17 — SQLite via `better-sqlite3` + rebuild manual contra headers do Electron
+
+**Decisão**: persistência usa `better-sqlite3` (API síncrona, mais simples que alternativas assíncronas para o nosso caso — todo acesso já roda fora do caminho crítico, no processo Electron). Schema e módulos em `apps/desktop/electron/src/{db,session}.ts`.
+**Problema real encontrado**: `better-sqlite3` é um addon nativo. `pnpm install` compila/baixa o binário contra o **Node.js do sistema** (aqui, NODE_MODULE_VERSION 127), mas o **Electron embute sua própria build do V8/Node** (NODE_MODULE_VERSION 130) — o binário do Node puro não carrega dentro do Electron (`was compiled against a different Node.js version`). A solução padrão da comunidade, `@electron/rebuild`, **não pôde ser instalada**: sua dependência `@electron/node-gyp` é resolvida via git, e o pnpm bloqueia subdependências assim por política (`ERR_PNPM_EXOTIC_SUBDEP`/`blockExoticSubdeps`).
+**Solução**: chamar `node-gyp` diretamente com os headers do Electron: `npx node-gyp rebuild --target=<versao-do-electron> --arch=x64 --dist-url=https://electronjs.org/headers`, rodado dentro de `node_modules/better-sqlite3`. Automatizado em `apps/desktop/electron/scripts/rebuild-native.js` (lê a versão do Electron instalada automaticamente), exposto como `pnpm run rebuild-native` dentro de `apps/desktop/electron`.
+**Quando rodar de novo**: sempre que `pnpm install` reinstalar o `better-sqlite3` do zero (ex: `node_modules` apagado, lockfile mudou a versão do pacote) ou a versão do Electron for atualizada no `package.json`. Sintoma de esquecer: o app crasha na inicialização com `UnhandledPromiseRejectionWarning: ... NODE_MODULE_VERSION ...` assim que `openDatabase()` é chamado.
+**Motivo de não automatizar via `postinstall`**: rodar `node-gyp rebuild` sempre que qualquer `pnpm install` acontece adicionaria minutos a instalações que nem tocaram nesse pacote, e exige toolchain de build (Python + MSVC) presente — mais seguro deixar explícito e documentado do que surpreender uma instalação normal com uma recompilação C++.
+
 ---
 
 ## Pendências a decidir (ainda em aberto)
 
-- Biblioteca de acesso a SQLite no lado Electron (candidata: `better-sqlite3`). Decidir na Etapa 6.
 - Formato/encoder de gravação além de WAV (MP3/FLAC). Decidir na Etapa 7.
 - ~~Navegar/observar a demo Ui16~~ — feito em 2026-08-17, ver seção acima.
 - Navegar/observar a demo Ui16 (https://www.soundcraft.com/ui-demo/mixer.html) para extrair referências de layout — pendente de acesso ao browser ou prints do usuário.

@@ -8,6 +8,8 @@ import { SidePanel } from "../components/SidePanel";
 import { ChannelEditPanel } from "../components/ChannelEditPanel";
 import { FxEditorPanel } from "../components/FxEditorPanel";
 import { RtaDisplay } from "../components/RtaDisplay";
+import { OfflineChannelsBanner } from "../components/OfflineChannelsBanner";
+import { setupAutoSave } from "../store/persistence";
 
 export default function MixerPage() {
   const connected = useMixerStore((s) => s.connected);
@@ -35,6 +37,8 @@ export default function MixerPage() {
     };
   }, [handleEvent, setConnected, refreshAll]);
 
+  useEffect(() => setupAutoSave(), []);
+
   return (
     <>
       <div className="topbar">
@@ -49,6 +53,7 @@ export default function MixerPage() {
           </span>
         </div>
       </div>
+      <OfflineChannelsBanner />
       <div className="layout">
         <SidePanel />
         <div className="mixer">

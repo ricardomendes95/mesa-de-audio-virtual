@@ -329,3 +329,20 @@ label.edit-field input[type="range"] {
   align-items: center;
   gap: 12px;
 }
+
+.offline-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 6px 16px;
+  background: #4d3a1f;
+  color: #ffd699;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+
+.offline-item {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
