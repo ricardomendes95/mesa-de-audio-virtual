@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from "electron";
 
 const audioEngine = {
   send: (message: unknown) => ipcRenderer.invoke("engine:send", message),
+  isConnected: () => ipcRenderer.invoke("engine:isConnected") as Promise<{ connected: boolean }>,
   onEvent: (callback: (event: unknown) => void) => {
     const listener = (_electronEvent: unknown, data: unknown) => callback(data);
     ipcRenderer.on("engine:event", listener);

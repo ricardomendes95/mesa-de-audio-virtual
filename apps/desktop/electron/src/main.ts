@@ -81,6 +81,8 @@ function scheduleReconnect() {
   }, 1000);
 }
 
+ipcMain.handle("engine:isConnected", () => ({ connected: ws?.readyState === WebSocket.OPEN }));
+
 ipcMain.handle("engine:send", (_event, message: unknown) => {
   if (ws && ws.readyState === WebSocket.OPEN) {
     ws.send(JSON.stringify(message));
@@ -140,6 +142,19 @@ function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
     },
+  });
+
+  // O evento "engine:connection" enviado no ws.on("open") pode chegar
+  // antes da pagina terminar de carregar e registrar o listener (o
+  // handshake do IPC costuma ser mais rapido que o Next.js compilar/
+  // hidratar em dev) -- nesse caso a mensagem se perde e o badge fica
+  // preso em "desconectado" para sempre, mesmo com tudo funcionando.
+  // Reenviar o estado atual a cada carregamento da pagina resolve isso
+  // de forma definitiva, sem depender de vencer a corrida.
+  mainWindow.webContents.on("did-finish-load", () => {
+    mainWindow?.webContents.send("engine:connection", {
+      connected: ws?.readyState === WebSocket.OPEN,
+    });
   });
 
   if (IS_DEV) {

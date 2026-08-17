@@ -29,11 +29,22 @@ export default function MixerPage() {
       console.warn("window.audioEngine indisponivel — rodando fora do Electron?");
       return;
     }
-    const offEvent = window.audioEngine.onEvent(handleEvent);
-    const offConn = window.audioEngine.onConnectionChange((isConnected) => {
+
+    const applyConnectionState = (isConnected: boolean) => {
       setConnected(isConnected);
       if (isConnected) refreshAll();
-    });
+    };
+
+    const offEvent = window.audioEngine.onEvent(handleEvent);
+    const offConn = window.audioEngine.onConnectionChange(applyConnectionState);
+
+    // O evento "engine:connection" empurrado pelo main process pode
+    // chegar antes deste efeito rodar (React ainda montando/hidratando) e
+    // se perde, deixando o badge preso em "desconectado" mesmo com tudo
+    // conectado por baixo. Por isso tambem consultamos o estado atual
+    // ativamente assim que os listeners acima ja estao registrados.
+    void window.audioEngine.isConnected().then((result) => applyConnectionState(result.connected));
+
     return () => {
       offEvent();
       offConn();

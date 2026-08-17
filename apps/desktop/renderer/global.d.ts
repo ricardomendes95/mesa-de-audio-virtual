@@ -127,6 +127,7 @@ declare global {
   interface Window {
     audioEngine?: {
       send: (message: unknown) => Promise<{ ok: boolean; error?: string }>;
+      isConnected: () => Promise<{ connected: boolean }>;
       onEvent: (callback: (event: EngineEvent) => void) => () => void;
       onConnectionChange: (callback: (connected: boolean) => void) => () => void;
     };
