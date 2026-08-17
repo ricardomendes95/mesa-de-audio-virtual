@@ -1,0 +1,17 @@
+[package]
+name = "audio-engine"
+version = "0.1.0"
+edition = "2021"
+description = "Motor de audio em tempo real da Mesa de Audio Virtual (PoC)"
+
+[[bin]]
+name = "audio-engine"
+path = "src/main.rs"
+
+[dependencies]
+cpal = "0.15"
+ringbuf = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = true

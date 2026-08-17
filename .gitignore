@@ -1,0 +1,21 @@
+node_modules/
+.next/
+out/
+dist/
+build/
+target/
+*.log
+.DS_Store
+Thumbs.db
+.env
+.env.local
+
+# Electron
+apps/desktop/out/
+apps/desktop/dist/
+
+# App data (persistência local, gravações)
+app-data/
+recordings/
+data/
+backups/

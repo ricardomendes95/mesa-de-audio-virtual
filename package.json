@@ -1,0 +1,10 @@
+{
+  "name": "mesa-audio-virtual",
+  "version": "0.0.1",
+  "private": true,
+  "description": "Mesa de audio digital virtual para Windows (Electron + Next.js + Audio Engine em Rust)",
+  "engines": {
+    "node": ">=20"
+  },
+  "packageManager": "pnpm@11.22.0"
+}
