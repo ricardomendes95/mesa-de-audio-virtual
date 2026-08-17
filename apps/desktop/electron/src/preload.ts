@@ -24,5 +24,25 @@ const session = {
 
 contextBridge.exposeInMainWorld("mixerSession", session);
 
+const scenes = {
+  list: () => ipcRenderer.invoke("scenes:list"),
+  save: (name: string, data: unknown) => ipcRenderer.invoke("scenes:save", name, data),
+  update: (id: string, data: unknown) => ipcRenderer.invoke("scenes:update", id, data),
+  rename: (id: string, name: string) => ipcRenderer.invoke("scenes:rename", id, name),
+  delete: (id: string) => ipcRenderer.invoke("scenes:delete", id),
+};
+
+const snapshots = {
+  list: () => ipcRenderer.invoke("snapshots:list"),
+  save: (name: string, data: unknown) => ipcRenderer.invoke("snapshots:save", name, data),
+  rename: (id: string, name: string) => ipcRenderer.invoke("snapshots:rename", id, name),
+  delete: (id: string) => ipcRenderer.invoke("snapshots:delete", id),
+};
+
+contextBridge.exposeInMainWorld("mixerScenes", scenes);
+contextBridge.exposeInMainWorld("mixerSnapshots", snapshots);
+
 export type AudioEngineBridge = typeof audioEngine;
 export type MixerSessionBridge = typeof session;
+export type MixerScenesBridge = typeof scenes;
+export type MixerSnapshotsBridge = typeof snapshots;

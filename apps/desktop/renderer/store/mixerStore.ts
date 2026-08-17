@@ -5,7 +5,12 @@ import type {
   EngineEvent,
   FxSnapshot,
   PersistedChannelConfig,
+  PersistedSession,
+  SceneRecord,
+  SnapshotRecord,
 } from "../global";
+
+type SessionData = Omit<PersistedSession, "version">;
 
 const DEFAULT_FX: FxSnapshot = {
   reverbRoomSize: 0.5,
@@ -83,19 +88,38 @@ interface MixerState {
   /** deviceId -> fila de configs salvas aguardando o evento channelCreated correspondente. */
   pendingRestorations: Record<string, PersistedChannelConfig[]>;
   hasRestoredSession: boolean;
+  scenes: SceneRecord[];
+  snapshots: SnapshotRecord[];
+  scenesPanelOpen: boolean;
 
   setConnected: (connected: boolean) => void;
   handleEvent: (event: EngineEvent) => void;
   setEditingChannel: (channelId: string | null) => void;
   setFxEditorOpen: (open: boolean) => void;
+  setScenesPanelOpen: (open: boolean) => void;
   restoreSession: () => Promise<void>;
   retryOfflineChannel: (deviceId: string) => void;
+  applySessionData: (data: SessionData, opts?: { removeExisting?: boolean }) => void;
+  currentSessionData: () => SessionData;
+
+  refreshScenes: () => Promise<void>;
+  saveScene: (name: string) => Promise<void>;
+  loadScene: (id: string) => void;
+  renameScene: (id: string, name: string) => Promise<void>;
+  deleteScene: (id: string) => Promise<void>;
+
+  refreshSnapshots: () => Promise<void>;
+  saveSnapshot: (name: string) => Promise<void>;
+  loadSnapshot: (id: string) => void;
+  renameSnapshot: (id: string, name: string) => Promise<void>;
+  deleteSnapshot: (id: string) => Promise<void>;
 
   refreshAll: () => void;
   createChannel: (deviceId: string, name?: string) => void;
   removeChannel: (channelId: string) => void;
   setGain: (channelId: string, db: number) => void;
   setMute: (channelId: string, muted: boolean) => void;
+  setSolo: (channelId: string, solo: boolean) => void;
   setOutputDevice: (deviceId: string) => void;
   setHpf: (channelId: string, patch: { enabled?: boolean; freqHz?: number }) => void;
   setEqBand: (
@@ -153,42 +177,127 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   offlineChannels: [],
   pendingRestorations: {},
   hasRestoredSession: false,
+  scenes: [],
+  snapshots: [],
+  scenesPanelOpen: false,
 
   setConnected: (connected) => set({ connected }),
   setEditingChannel: (channelId) => set({ editingChannelId: channelId }),
   setFxEditorOpen: (open) => set({ fxEditorOpen: open }),
+  setScenesPanelOpen: (open) => set({ scenesPanelOpen: open }),
 
-  restoreSession: async () => {
-    const result = await window.mixerSession?.load();
-    if (!result?.ok || !result.session) return;
-    const session = result.session;
-    const availableIds = new Set(get().inputDevices.map((d) => d.id));
+  currentSessionData: () => {
+    const state = get();
+    return {
+      channels: state.channelOrder
+        .map((id) => state.channels[id])
+        .filter((ch): ch is EngineChannelSummary => Boolean(ch))
+        .map((ch) => ({
+          deviceId: ch.deviceName,
+          name: ch.name,
+          gainDb: ch.gainDb,
+          muted: ch.muted,
+          dsp: ch.dsp,
+        })),
+      outputDeviceId: state.outputDeviceName || null,
+      fx: state.fx,
+    };
+  },
+
+  /**
+   * Aplica um estado de mesa completo (CURRENT_SESSION, Scene ou
+   * Snapshot -- todos tem o mesmo formato). Com `removeExisting`, derruba
+   * os canais atuais antes (usado ao carregar Scene/Snapshot por cima de
+   * uma mesa ja em uso; a restauracao inicial nao precisa disso pois comeca
+   * sem canais).
+   */
+  applySessionData: (data, opts) => {
+    const state = get();
+    if (opts?.removeExisting) {
+      for (const id of state.channelOrder) {
+        send({ type: "removeChannel", channelId: id });
+      }
+    }
+
+    const availableIds = new Set(state.inputDevices.map((d) => d.id));
     const offline: PersistedChannelConfig[] = [];
 
-    for (const saved of session.channels) {
+    for (const saved of data.channels) {
       if (!availableIds.has(saved.deviceId)) {
         offline.push(saved);
         continue;
       }
-      set((state) => ({
+      set((s) => ({
         pendingRestorations: {
-          ...state.pendingRestorations,
-          [saved.deviceId]: [...(state.pendingRestorations[saved.deviceId] ?? []), saved],
+          ...s.pendingRestorations,
+          [saved.deviceId]: [...(s.pendingRestorations[saved.deviceId] ?? []), saved],
         },
       }));
       send({ type: "createChannel", deviceId: saved.deviceId, name: saved.name });
     }
 
-    if (session.outputDeviceId) {
-      send({ type: "setOutputDevice", deviceId: session.outputDeviceId });
+    if (data.outputDeviceId) {
+      send({ type: "setOutputDevice", deviceId: data.outputDeviceId });
     }
-    if (session.fx) {
-      send({ type: "setReverb", roomSize: session.fx.reverbRoomSize, damping: session.fx.reverbDamping });
-      send({ type: "setDelay", timeMs: session.fx.delayTimeMs, feedback: session.fx.delayFeedback, highCutHz: session.fx.delayHighCutHz });
-      send({ type: "setChorus", rateHz: session.fx.chorusRateHz, depthMs: session.fx.chorusDepthMs });
+    if (data.fx) {
+      send({ type: "setReverb", roomSize: data.fx.reverbRoomSize, damping: data.fx.reverbDamping });
+      send({ type: "setDelay", timeMs: data.fx.delayTimeMs, feedback: data.fx.delayFeedback, highCutHz: data.fx.delayHighCutHz });
+      send({ type: "setChorus", rateHz: data.fx.chorusRateHz, depthMs: data.fx.chorusDepthMs });
     }
 
-    set({ offlineChannels: offline });
+    set({ offlineChannels: offline, channels: opts?.removeExisting ? {} : state.channels, channelOrder: opts?.removeExisting ? [] : state.channelOrder });
+  },
+
+  restoreSession: async () => {
+    const result = await window.mixerSession?.load();
+    if (!result?.ok || !result.session) return;
+    get().applySessionData(result.session);
+  },
+
+  refreshScenes: async () => {
+    const result = await window.mixerScenes?.list();
+    if (result?.ok && result.result) set({ scenes: result.result });
+  },
+  saveScene: async (name) => {
+    const data = get().currentSessionData();
+    await window.mixerScenes?.save(name, data);
+    await get().refreshScenes();
+  },
+  loadScene: (id) => {
+    const scene = get().scenes.find((s) => s.id === id);
+    if (!scene) return;
+    get().applySessionData(scene.data, { removeExisting: true });
+  },
+  renameScene: async (id, name) => {
+    await window.mixerScenes?.rename(id, name);
+    await get().refreshScenes();
+  },
+  deleteScene: async (id) => {
+    await window.mixerScenes?.delete(id);
+    await get().refreshScenes();
+  },
+
+  refreshSnapshots: async () => {
+    const result = await window.mixerSnapshots?.list();
+    if (result?.ok && result.result) set({ snapshots: result.result });
+  },
+  saveSnapshot: async (name) => {
+    const data = get().currentSessionData();
+    await window.mixerSnapshots?.save(name, data);
+    await get().refreshSnapshots();
+  },
+  loadSnapshot: (id) => {
+    const snapshot = get().snapshots.find((s) => s.id === id);
+    if (!snapshot) return;
+    get().applySessionData(snapshot.data, { removeExisting: true });
+  },
+  renameSnapshot: async (id, name) => {
+    await window.mixerSnapshots?.rename(id, name);
+    await get().refreshSnapshots();
+  },
+  deleteSnapshot: async (id) => {
+    await window.mixerSnapshots?.delete(id);
+    await get().refreshSnapshots();
   },
 
   retryOfflineChannel: (deviceId) => {
@@ -321,6 +430,7 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   removeChannel: (channelId) => send({ type: "removeChannel", channelId }),
   setGain: (channelId, db) => send({ type: "setGain", channelId, db }),
   setMute: (channelId, muted) => send({ type: "setMute", channelId, muted }),
+  setSolo: (channelId, solo) => send({ type: "setSolo", channelId, solo }),
   setOutputDevice: (deviceId) => send({ type: "setOutputDevice", deviceId }),
   setHpf: (channelId, patch) => send({ type: "setHpf", channelId, ...patch }),
   setEqBand: (channelId, band, patch) => send({ type: "setEqBand", channelId, band, ...patch }),

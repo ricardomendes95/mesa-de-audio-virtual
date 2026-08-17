@@ -5,6 +5,7 @@ import fs from "node:fs";
 import WebSocket from "ws";
 import { openDatabase, closeDatabase } from "./db";
 import { loadCurrentSession, saveCurrentSession, PersistedSession } from "./session";
+import * as scenes from "./scenes";
 
 const IPC_URL = "ws://127.0.0.1:47812";
 const IS_DEV = !app.isPackaged;
@@ -106,6 +107,28 @@ ipcMain.handle("session:load", () => {
     return { ok: false, error: String(e) };
   }
 });
+
+function wrapHandler<T extends unknown[]>(fn: (...args: T) => unknown) {
+  return (_event: unknown, ...args: T) => {
+    try {
+      return { ok: true, result: fn(...args) };
+    } catch (e) {
+      console.error("[main] Erro em scenes/snapshots:", e);
+      return { ok: false, error: String(e) };
+    }
+  };
+}
+
+ipcMain.handle("scenes:list", wrapHandler(scenes.listScenes));
+ipcMain.handle("scenes:save", wrapHandler((name: string, data: unknown) => scenes.saveScene(name, data)));
+ipcMain.handle("scenes:update", wrapHandler((id: string, data: unknown) => scenes.updateScene(id, data)));
+ipcMain.handle("scenes:rename", wrapHandler((id: string, name: string) => scenes.renameScene(id, name)));
+ipcMain.handle("scenes:delete", wrapHandler((id: string) => scenes.deleteScene(id)));
+
+ipcMain.handle("snapshots:list", wrapHandler(scenes.listSnapshots));
+ipcMain.handle("snapshots:save", wrapHandler((name: string, data: unknown) => scenes.saveSnapshot(name, data)));
+ipcMain.handle("snapshots:rename", wrapHandler((id: string, name: string) => scenes.renameSnapshot(id, name)));
+ipcMain.handle("snapshots:delete", wrapHandler((id: string) => scenes.deleteSnapshot(id)));
 
 function createWindow() {
   mainWindow = new BrowserWindow({

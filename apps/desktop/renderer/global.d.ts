@@ -68,6 +68,7 @@ export interface EngineChannelSummary {
   deviceName: string;
   gainDb: number;
   muted: boolean;
+  solo: boolean;
   dsp: ChannelDspSnapshot;
 }
 
@@ -107,6 +108,21 @@ export interface PersistedSession {
   fx: FxSnapshot;
 }
 
+export interface SceneRecord {
+  id: string;
+  name: string;
+  data: Omit<PersistedSession, "version">;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface SnapshotRecord {
+  id: string;
+  name: string;
+  data: Omit<PersistedSession, "version">;
+  createdAt: string;
+}
+
 declare global {
   interface Window {
     audioEngine?: {
@@ -117,6 +133,19 @@ declare global {
     mixerSession?: {
       save: (session: Omit<PersistedSession, "version">) => Promise<{ ok: boolean; error?: string }>;
       load: () => Promise<{ ok: boolean; session: PersistedSession | null; error?: string }>;
+    };
+    mixerScenes?: {
+      list: () => Promise<{ ok: boolean; result?: SceneRecord[]; error?: string }>;
+      save: (name: string, data: unknown) => Promise<{ ok: boolean; result?: SceneRecord; error?: string }>;
+      update: (id: string, data: unknown) => Promise<{ ok: boolean; error?: string }>;
+      rename: (id: string, name: string) => Promise<{ ok: boolean; error?: string }>;
+      delete: (id: string) => Promise<{ ok: boolean; error?: string }>;
+    };
+    mixerSnapshots?: {
+      list: () => Promise<{ ok: boolean; result?: SnapshotRecord[]; error?: string }>;
+      save: (name: string, data: unknown) => Promise<{ ok: boolean; result?: SnapshotRecord; error?: string }>;
+      rename: (id: string, name: string) => Promise<{ ok: boolean; error?: string }>;
+      delete: (id: string) => Promise<{ ok: boolean; error?: string }>;
     };
   }
 }

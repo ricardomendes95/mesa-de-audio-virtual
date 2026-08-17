@@ -10,6 +10,7 @@ import { FxEditorPanel } from "../components/FxEditorPanel";
 import { RtaDisplay } from "../components/RtaDisplay";
 import { OfflineChannelsBanner } from "../components/OfflineChannelsBanner";
 import { RecordButton } from "../components/RecordButton";
+import { ScenesPanel } from "../components/ScenesPanel";
 import { setupAutoSave } from "../store/persistence";
 
 export default function MixerPage() {
@@ -21,6 +22,7 @@ export default function MixerPage() {
   const channels = useMixerStore((s) => s.channels);
   const peaks = useMixerStore((s) => s.peaks);
   const setFxEditorOpen = useMixerStore((s) => s.setFxEditorOpen);
+  const setScenesPanelOpen = useMixerStore((s) => s.setScenesPanelOpen);
 
   useEffect(() => {
     if (!window.audioEngine) {
@@ -50,6 +52,9 @@ export default function MixerPage() {
           <button className="topbar-btn" onClick={() => setFxEditorOpen(true)}>
             FX SENDS
           </button>
+          <button className="topbar-btn" onClick={() => setScenesPanelOpen(true)}>
+            SCENES
+          </button>
           <span className={`status ${connected ? "connected" : "disconnected"}`}>
             {connected ? "Audio Engine conectado" : "Audio Engine desconectado"}
           </span>
@@ -67,6 +72,7 @@ export default function MixerPage() {
       </div>
       <ChannelEditPanel />
       <FxEditorPanel />
+      <ScenesPanel />
     </>
   );
 }

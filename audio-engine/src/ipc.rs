@@ -41,6 +41,11 @@ enum ClientCommand {
         channel_id: String,
         muted: bool,
     },
+    SetSolo {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        solo: bool,
+    },
     SetOutputDevice {
         #[serde(rename = "deviceId")]
         device_id: String,
@@ -217,6 +222,10 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
                 Err(message) => ServerEvent::Error { message },
             }
         }
+        ClientCommand::SetSolo { channel_id, solo } => match engine.mixer.set_solo(&channel_id, solo) {
+            Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
+            Err(message) => ServerEvent::Error { message },
+        },
         ClientCommand::SetOutputDevice { device_id } => {
             match engine.set_output_device(device_id).await {
                 Ok(()) => ServerEvent::OutputDeviceChanged {

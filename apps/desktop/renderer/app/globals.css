@@ -108,8 +108,16 @@ input[type="range"].fader {
 
 .channel-buttons {
   display: flex;
+  flex-wrap: wrap;
   gap: 4px;
   margin-top: 8px;
+  justify-content: center;
+}
+
+.solo-btn.active {
+  background: #d4a017;
+  border-color: #f1c40f;
+  color: #1a1c22;
 }
 
 button.mute-btn {
@@ -357,4 +365,38 @@ label.edit-field input[type="range"] {
   display: flex;
   align-items: center;
   gap: 6px;
+}
+
+.scene-new-row {
+  display: flex;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.scene-name-input {
+  flex: 1;
+  padding: 6px 8px;
+  background: #1e2128;
+  color: #eee;
+  border: 1px solid #3a3e48;
+  border-radius: 4px;
+  font-size: 12px;
+}
+
+.scene-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 6px 8px;
+  border-radius: 4px;
+  font-size: 12px;
+  margin-bottom: 4px;
+  background: #1e2128;
+  gap: 8px;
+}
+
+.scene-row-actions {
+  display: flex;
+  gap: 4px;
+  flex-shrink: 0;
 }

@@ -50,6 +50,7 @@ struct ChannelDsp {
     device_name: String,
     gain_db: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
+    solo: Arc<AtomicBool>,
     peak: Arc<AtomicU32>,
     consumer: HeapCons<f32>,
     params: Arc<ChannelParams>,
@@ -63,6 +64,7 @@ pub struct ChannelSummary {
     pub device_name: String,
     pub gain_db: f32,
     pub muted: bool,
+    pub solo: bool,
     pub dsp: ChannelDspSnapshot,
 }
 
@@ -128,6 +130,17 @@ impl Mixer {
         Ok(())
     }
 
+    /// SOLO afeta so a monitoracao/gravacao (o unico "master" que temos) --
+    /// seção 15 do doc: quando qualquer canal esta em solo, so os canais em
+    /// solo chegam ao Master; os demais sao excluidos independentemente do
+    /// proprio mute.
+    pub fn set_solo(&self, channel_id: &str, solo: bool) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.solo.store(solo, Ordering::Relaxed);
+        Ok(())
+    }
+
     pub fn list_channels(&self) -> Vec<ChannelSummary> {
         self.channels
             .lock()
@@ -139,6 +152,7 @@ impl Mixer {
                 device_name: h.device_name.clone(),
                 gain_db: load_f32(&h.gain_db),
                 muted: h.muted.load(Ordering::Relaxed),
+                solo: h.solo.load(Ordering::Relaxed),
                 dsp: h.params.snapshot(),
             })
             .collect()
@@ -437,6 +451,7 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
 
                 let mut local_peak = 0.0f32;
                 if let Ok(mut guard) = mixer.channels.try_lock() {
+                    let any_solo = guard.values().any(|h| h.solo.load(Ordering::Relaxed));
                     for frame in data.chunks_mut(out_channels) {
                         let mut dry_sum = 0.0f32;
                         let mut reverb_send = 0.0f32;
@@ -444,6 +459,11 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
                         let mut chorus_send = 0.0f32;
                         for handle in guard.values_mut() {
                             let s = handle.consumer.try_pop().unwrap_or(0.0);
+                            // SOLO (secao 15 do doc): se qualquer canal esta
+                            // em solo, so canais em solo chegam ao Master.
+                            if any_solo && !handle.solo.load(Ordering::Relaxed) {
+                                continue;
+                            }
                             dry_sum += s;
                             let sends = &handle.params.sends;
                             reverb_send += s * load_f32(&sends.reverb);
@@ -618,6 +638,7 @@ fn create_channel(
             device_name: device_id.to_string(),
             gain_db,
             muted,
+            solo: Arc::new(AtomicBool::new(false)),
             peak,
             consumer,
             params,
@@ -631,6 +652,7 @@ fn create_channel(
         device_name: device_id.to_string(),
         gain_db: 0.0,
         muted: false,
+        solo: false,
         dsp: dsp_snapshot,
     })
 }

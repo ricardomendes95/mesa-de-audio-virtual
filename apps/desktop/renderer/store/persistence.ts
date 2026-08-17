@@ -1,26 +1,7 @@
 import { useMixerStore } from "./mixerStore";
-import type { PersistedSession } from "../global";
 
 const DEBOUNCE_MS = 1500;
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-
-function buildPayload(): Omit<PersistedSession, "version"> {
-  const state = useMixerStore.getState();
-  return {
-    channels: state.channelOrder
-      .map((id) => state.channels[id])
-      .filter((ch): ch is NonNullable<typeof ch> => Boolean(ch))
-      .map((ch) => ({
-        deviceId: ch.deviceName,
-        name: ch.name,
-        gainDb: ch.gainDb,
-        muted: ch.muted,
-        dsp: ch.dsp,
-      })),
-    outputDeviceId: state.outputDeviceName || null,
-    fx: state.fx,
-  };
-}
 
 /**
  * Auto-save com debounce (secao 39 do doc de requisitos): qualquer mudanca
@@ -40,7 +21,7 @@ export function setupAutoSave(): () => void {
     }
     if (debounceTimer) clearTimeout(debounceTimer);
     debounceTimer = setTimeout(() => {
-      window.mixerSession?.save(buildPayload());
+      window.mixerSession?.save(useMixerStore.getState().currentSessionData());
     }, DEBOUNCE_MS);
   });
 }

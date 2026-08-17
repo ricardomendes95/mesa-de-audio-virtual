@@ -13,6 +13,7 @@ function peakToPercent(peak: number): number {
 export function ChannelStrip({ channel, peak }: { channel: EngineChannelSummary; peak: number }) {
   const setGain = useMixerStore((s) => s.setGain);
   const setMute = useMixerStore((s) => s.setMute);
+  const setSolo = useMixerStore((s) => s.setSolo);
   const removeChannel = useMixerStore((s) => s.removeChannel);
   const setEditingChannel = useMixerStore((s) => s.setEditingChannel);
 
@@ -39,6 +40,12 @@ export function ChannelStrip({ channel, peak }: { channel: EngineChannelSummary;
           onClick={() => setMute(channel.id, !channel.muted)}
         >
           MUTE
+        </button>
+        <button
+          className={`mute-btn solo-btn ${channel.solo ? "active" : ""}`}
+          onClick={() => setSolo(channel.id, !channel.solo)}
+        >
+          SOLO
         </button>
         <button className="remove-btn" title="Remover canal" onClick={() => removeChannel(channel.id)}>
           ✕
