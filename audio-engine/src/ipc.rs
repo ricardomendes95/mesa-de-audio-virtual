@@ -8,7 +8,7 @@ use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::Duration;
-use tokio::net::TcpListener;
+use tokio::net::{TcpListener, TcpSocket};
 use tokio::sync::broadcast;
 use tokio_tungstenite::tungstenite::Message;
 
@@ -336,9 +336,22 @@ async fn handle_connection(
     }
 }
 
+/// Faz bind com `SO_REUSEADDR` para nao falhar quando a porta ainda esta em
+/// TIME_WAIT de uma execucao anterior do engine (comum em dev, ao
+/// reiniciar o Electron/engine repetidamente em pouco tempo).
+async fn bind_with_reuseaddr(addr: &str) -> std::io::Result<TcpListener> {
+    let socket_addr: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidInput, format!("{e}")))?;
+    let socket = TcpSocket::new_v4()?;
+    socket.set_reuseaddr(true)?;
+    socket.bind(socket_addr)?;
+    socket.listen(128)
+}
+
 pub async fn run_server(engine: Arc<EngineHandle>, meter_tx: broadcast::Sender<String>) {
     let addr = format!("{IPC_HOST}:{IPC_PORT}");
-    let listener = match TcpListener::bind(&addr).await {
+    let listener = match bind_with_reuseaddr(&addr).await {
         Ok(l) => l,
         Err(e) => {
             eprintln!("Nao foi possivel abrir o IPC em {addr}: {e}");

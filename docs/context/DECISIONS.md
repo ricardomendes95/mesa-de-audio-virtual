@@ -90,6 +90,7 @@ Transporte de mídia (prev/play/stop/next/record) com timer, duas colunas (`PLAY
 Comandos suportados: `listInputDevices`, `listOutputDevices`, `listChannels`, `getStatus`, `createChannel{deviceId,name?}`, `removeChannel{channelId}`, `setGain{channelId,db}`, `setMute{channelId,muted}`, `setOutputDevice{deviceId}`, `setHpf{channelId,enabled?,freqHz?}`, `setEqBand{channelId,band(0-3),enabled?,freqHz?,gainDb?,q?}`, `setGate{channelId,enabled?,thresholdDb?,attackMs?,holdMs?,releaseMs?,rangeDb?}`, `setCompressor{channelId,enabled?,thresholdDb?,ratio?,attackMs?,releaseMs?,makeupDb?}` (todos os campos com `?` são opcionais — só o que for enviado é alterado).
 Eventos: `inputDevices`, `outputDevices`, `channels` (cada `ChannelSummary` agora inclui `dsp: {hpf, eq[4], gate, compressor}`), `channelCreated`, `channelRemoved`, `meters{channels,masterPeak}`, `outputDeviceChanged`, `status{outputDeviceName}`, `error{message}`.
 **Motivo**: simples de implementar em ambos os lados, human-readable para debug, latência de ~ms irrelevante já que só carrega comandos/telemetria (nunca áudio).
+**Correção 2026-08-17 (tarde)**: o bind da porta usa `TcpSocket::set_reuseaddr(true)` (`bind_with_reuseaddr` em `ipc.rs`) em vez de `TcpListener::bind` direto — sem isso, reiniciar o engine logo após fechá-lo (comum em dev, ex. `pnpm run dev` chamado várias vezes seguidas) falhava com `os error 10048` porque a porta ficava presa em `TIME_WAIT` pelo Windows por ~1-2 minutos.
 
 ## 2026-08-17 — Arquitetura de threads do Audio Engine: thread dedicada não-async para os streams
 
