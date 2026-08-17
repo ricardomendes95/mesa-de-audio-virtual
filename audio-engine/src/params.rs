@@ -92,11 +92,26 @@ impl Default for CompressorParams {
     }
 }
 
+/// Quanto do sinal pos-DSP do canal e enviado para cada bus de efeito
+/// (0.0 = 0%, 1.0 = 100%) -- seção 13 do doc de requisitos.
+pub struct SendsParams {
+    pub reverb: AtomicU32,
+    pub delay: AtomicU32,
+    pub chorus: AtomicU32,
+}
+
+impl Default for SendsParams {
+    fn default() -> Self {
+        SendsParams { reverb: f32_atomic(0.0), delay: f32_atomic(0.0), chorus: f32_atomic(0.0) }
+    }
+}
+
 pub struct ChannelParams {
     pub hpf: HpfParams,
     pub eq: [EqBandParams; 4],
     pub gate: GateParams,
     pub compressor: CompressorParams,
+    pub sends: SendsParams,
 }
 
 impl Default for ChannelParams {
@@ -113,6 +128,115 @@ impl Default for ChannelParams {
             ],
             gate: GateParams::default(),
             compressor: CompressorParams::default(),
+            sends: SendsParams::default(),
+        }
+    }
+}
+
+/// Parametros globais dos 3 buses de FX (compartilhados por todos os
+/// canais que enviam sinal para eles) -- seção 13 do doc de requisitos.
+pub struct ReverbBusParams {
+    pub room_size: AtomicU32,
+    pub damping: AtomicU32,
+}
+impl Default for ReverbBusParams {
+    fn default() -> Self {
+        ReverbBusParams { room_size: f32_atomic(0.5), damping: f32_atomic(0.5) }
+    }
+}
+
+pub struct DelayBusParams {
+    pub time_ms: AtomicU32,
+    pub feedback: AtomicU32,
+    pub high_cut_hz: AtomicU32,
+}
+impl Default for DelayBusParams {
+    fn default() -> Self {
+        DelayBusParams {
+            time_ms: f32_atomic(350.0),
+            feedback: f32_atomic(0.35),
+            high_cut_hz: f32_atomic(5000.0),
+        }
+    }
+}
+
+pub struct ChorusBusParams {
+    pub rate_hz: AtomicU32,
+    pub depth_ms: AtomicU32,
+}
+impl Default for ChorusBusParams {
+    fn default() -> Self {
+        ChorusBusParams { rate_hz: f32_atomic(0.8), depth_ms: f32_atomic(3.0) }
+    }
+}
+
+#[derive(Default)]
+pub struct FxParams {
+    pub reverb: ReverbBusParams,
+    pub delay: DelayBusParams,
+    pub chorus: ChorusBusParams,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct SendsSnapshot {
+    pub reverb: f32,
+    pub delay: f32,
+    pub chorus: f32,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FxSnapshot {
+    pub reverb_room_size: f32,
+    pub reverb_damping: f32,
+    pub delay_time_ms: f32,
+    pub delay_feedback: f32,
+    pub delay_high_cut_hz: f32,
+    pub chorus_rate_hz: f32,
+    pub chorus_depth_ms: f32,
+}
+
+impl FxParams {
+    pub fn snapshot(&self) -> FxSnapshot {
+        FxSnapshot {
+            reverb_room_size: load_f32(&self.reverb.room_size),
+            reverb_damping: load_f32(&self.reverb.damping),
+            delay_time_ms: load_f32(&self.delay.time_ms),
+            delay_feedback: load_f32(&self.delay.feedback),
+            delay_high_cut_hz: load_f32(&self.delay.high_cut_hz),
+            chorus_rate_hz: load_f32(&self.chorus.rate_hz),
+            chorus_depth_ms: load_f32(&self.chorus.depth_ms),
+        }
+    }
+
+    pub fn set_reverb(&self, room_size: Option<f32>, damping: Option<f32>) {
+        if let Some(v) = room_size {
+            store_f32(&self.reverb.room_size, v.clamp(0.0, 1.0));
+        }
+        if let Some(v) = damping {
+            store_f32(&self.reverb.damping, v.clamp(0.0, 1.0));
+        }
+    }
+
+    pub fn set_delay(&self, time_ms: Option<f32>, feedback: Option<f32>, high_cut_hz: Option<f32>) {
+        if let Some(v) = time_ms {
+            store_f32(&self.delay.time_ms, v.clamp(1.0, 2000.0));
+        }
+        if let Some(v) = feedback {
+            store_f32(&self.delay.feedback, v.clamp(0.0, 0.95));
+        }
+        if let Some(v) = high_cut_hz {
+            store_f32(&self.delay.high_cut_hz, v.clamp(200.0, 20_000.0));
+        }
+    }
+
+    pub fn set_chorus(&self, rate_hz: Option<f32>, depth_ms: Option<f32>) {
+        if let Some(v) = rate_hz {
+            store_f32(&self.chorus.rate_hz, v.clamp(0.01, 10.0));
+        }
+        if let Some(v) = depth_ms {
+            store_f32(&self.chorus.depth_ms, v.clamp(0.1, 20.0));
         }
     }
 }
@@ -162,6 +286,7 @@ pub struct ChannelDspSnapshot {
     pub eq: [EqBandSnapshot; 4],
     pub gate: GateSnapshot,
     pub compressor: CompressorSnapshot,
+    pub sends: SendsSnapshot,
 }
 
 impl ChannelParams {
@@ -196,6 +321,23 @@ impl ChannelParams {
                 release_ms: load_f32(&self.compressor.release_ms),
                 makeup_db: load_f32(&self.compressor.makeup_db),
             },
+            sends: SendsSnapshot {
+                reverb: load_f32(&self.sends.reverb),
+                delay: load_f32(&self.sends.delay),
+                chorus: load_f32(&self.sends.chorus),
+            },
+        }
+    }
+
+    pub fn set_sends(&self, reverb: Option<f32>, delay: Option<f32>, chorus: Option<f32>) {
+        if let Some(v) = reverb {
+            store_f32(&self.sends.reverb, v.clamp(0.0, 1.0));
+        }
+        if let Some(v) = delay {
+            store_f32(&self.sends.delay, v.clamp(0.0, 1.0));
+        }
+        if let Some(v) = chorus {
+            store_f32(&self.sends.chorus, v.clamp(0.0, 1.0));
         }
     }
 

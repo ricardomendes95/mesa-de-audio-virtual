@@ -56,10 +56,11 @@ export function ChannelEditPanel() {
   const setEqBand = useMixerStore((s) => s.setEqBand);
   const setGate = useMixerStore((s) => s.setGate);
   const setCompressor = useMixerStore((s) => s.setCompressor);
+  const setSends = useMixerStore((s) => s.setSends);
 
   if (!editingChannelId || !channel) return null;
 
-  const { hpf, eq, gate, compressor } = channel.dsp;
+  const { hpf, eq, gate, compressor, sends } = channel.dsp;
   const bandLabels = ["LOW", "LOW MID", "HIGH MID", "HIGH"];
 
   return (
@@ -230,6 +231,35 @@ export function ChannelEditPanel() {
               max={24}
               step={0.5}
               onChange={(v) => setCompressor(channel.id, { makeupDb: v })}
+            />
+
+            <h4 style={{ marginTop: 20 }}>FX SENDS</h4>
+            <Field
+              label="Reverb Send"
+              value={sends.reverb * 100}
+              unit="%"
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v) => setSends(channel.id, { reverb: v / 100 })}
+            />
+            <Field
+              label="Delay Send"
+              value={sends.delay * 100}
+              unit="%"
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v) => setSends(channel.id, { delay: v / 100 })}
+            />
+            <Field
+              label="Chorus Send"
+              value={sends.chorus * 100}
+              unit="%"
+              min={0}
+              max={100}
+              step={1}
+              onChange={(v) => setSends(channel.id, { chorus: v / 100 })}
             />
           </div>
         </div>

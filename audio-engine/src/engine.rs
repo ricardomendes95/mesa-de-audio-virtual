@@ -30,7 +30,8 @@ use tokio::sync::oneshot;
 
 use crate::device;
 use crate::dsp;
-use crate::params::{ChannelDspSnapshot, ChannelParams};
+use crate::effects;
+use crate::params::{ChannelDspSnapshot, ChannelParams, FxParams, FxSnapshot};
 
 fn f32_atomic(v: f32) -> AtomicU32 {
     AtomicU32::new(v.to_bits())
@@ -83,6 +84,10 @@ pub struct Mixer {
     master_peak: AtomicU32,
     output_sample_rate: AtomicU32,
     pub output_device_name: Mutex<String>,
+    pub fx: FxParams,
+    /// Amostras do Master (mono, pos-limiter) para o RTA. Consumidas
+    /// periodicamente por `analyzer::RtaAnalyzer` (ver ipc.rs).
+    pub rta_consumer: Mutex<Option<HeapCons<f32>>>,
 }
 
 impl Mixer {
@@ -92,6 +97,8 @@ impl Mixer {
             master_peak: f32_atomic(0.0),
             output_sample_rate: AtomicU32::new(48000),
             output_device_name: Mutex::new(String::new()),
+            fx: FxParams::default(),
+            rta_consumer: Mutex::new(None),
         })
     }
 
@@ -162,6 +169,39 @@ impl Mixer {
         let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
         ch.params.set_gate(enabled, threshold_db, attack_ms, hold_ms, release_ms, range_db);
         Ok(())
+    }
+
+    pub fn set_sends(
+        &self,
+        channel_id: &str,
+        reverb: Option<f32>,
+        delay: Option<f32>,
+        chorus: Option<f32>,
+    ) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_sends(reverb, delay, chorus);
+        Ok(())
+    }
+
+    pub fn set_reverb(&self, room_size: Option<f32>, damping: Option<f32>) {
+        self.fx.set_reverb(room_size, damping);
+    }
+
+    pub fn set_delay(&self, time_ms: Option<f32>, feedback: Option<f32>, high_cut_hz: Option<f32>) {
+        self.fx.set_delay(time_ms, feedback, high_cut_hz);
+    }
+
+    pub fn set_chorus(&self, rate_hz: Option<f32>, depth_ms: Option<f32>) {
+        self.fx.set_chorus(rate_hz, depth_ms);
+    }
+
+    pub fn fx_snapshot(&self) -> FxSnapshot {
+        self.fx.snapshot()
+    }
+
+    pub fn output_sample_rate(&self) -> f32 {
+        self.output_sample_rate.load(Ordering::Relaxed) as f32
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -328,21 +368,52 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
 
     let sample_rate = stream_config.sample_rate.0 as f32;
     let mut limiter = dsp::Limiter::new();
+    let mut reverb = effects::Reverb::new(sample_rate);
+    let mut delay_fx = effects::Delay::new(sample_rate);
+    let mut chorus = effects::Chorus::new(sample_rate);
     const MASTER_CEILING_DB: f32 = -0.3;
+
+    // Ring buffer com o sinal do Master (mono, pos-limiter) para o RTA.
+    let rta_ring = HeapRb::<f32>::new(8192);
+    let (mut rta_producer, rta_consumer) = rta_ring.split();
+    *mixer.rta_consumer.lock().unwrap() = Some(rta_consumer);
 
     let stream = device
         .build_output_stream(
             &stream_config,
             move |data: &mut [f32], _| {
+                let reverb_room = load_f32(&mixer.fx.reverb.room_size);
+                let reverb_damp = load_f32(&mixer.fx.reverb.damping);
+                let delay_time = load_f32(&mixer.fx.delay.time_ms);
+                let delay_fb = load_f32(&mixer.fx.delay.feedback);
+                let delay_hc = load_f32(&mixer.fx.delay.high_cut_hz);
+                let chorus_rate = load_f32(&mixer.fx.chorus.rate_hz);
+                let chorus_depth = load_f32(&mixer.fx.chorus.depth_ms);
+
                 let mut local_peak = 0.0f32;
                 if let Ok(mut guard) = mixer.channels.try_lock() {
                     for frame in data.chunks_mut(out_channels) {
-                        let mut sum = 0.0f32;
+                        let mut dry_sum = 0.0f32;
+                        let mut reverb_send = 0.0f32;
+                        let mut delay_send = 0.0f32;
+                        let mut chorus_send = 0.0f32;
                         for handle in guard.values_mut() {
-                            sum += handle.consumer.try_pop().unwrap_or(0.0);
+                            let s = handle.consumer.try_pop().unwrap_or(0.0);
+                            dry_sum += s;
+                            let sends = &handle.params.sends;
+                            reverb_send += s * load_f32(&sends.reverb);
+                            delay_send += s * load_f32(&sends.delay);
+                            chorus_send += s * load_f32(&sends.chorus);
                         }
+
+                        let wet = reverb.process(reverb_send, reverb_room, reverb_damp)
+                            + delay_fx.process(delay_send, sample_rate, delay_time, delay_fb, delay_hc)
+                            + chorus.process(chorus_send, sample_rate, chorus_rate, chorus_depth);
+
+                        let mut sum = dry_sum + wet;
                         sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
                         local_peak = local_peak.max(sum.abs());
+                        let _ = rta_producer.try_push(sum);
                         for s in frame.iter_mut() {
                             *s = sum;
                         }

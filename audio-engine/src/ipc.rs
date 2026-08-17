@@ -92,6 +92,32 @@ enum ClientCommand {
         #[serde(rename = "makeupDb")]
         makeup_db: Option<f32>,
     },
+    SetSends {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        reverb: Option<f32>,
+        delay: Option<f32>,
+        chorus: Option<f32>,
+    },
+    GetFxParams,
+    SetReverb {
+        #[serde(rename = "roomSize")]
+        room_size: Option<f32>,
+        damping: Option<f32>,
+    },
+    SetDelay {
+        #[serde(rename = "timeMs")]
+        time_ms: Option<f32>,
+        feedback: Option<f32>,
+        #[serde(rename = "highCutHz")]
+        high_cut_hz: Option<f32>,
+    },
+    SetChorus {
+        #[serde(rename = "rateHz")]
+        rate_hz: Option<f32>,
+        #[serde(rename = "depthMs")]
+        depth_ms: Option<f32>,
+    },
 }
 
 #[derive(Serialize)]
@@ -128,6 +154,13 @@ enum ServerEvent {
     },
     Error {
         message: String,
+    },
+    FxParams {
+        #[serde(flatten)]
+        snapshot: crate::params::FxSnapshot,
+    },
+    Rta {
+        bands: Vec<f32>,
     },
 }
 
@@ -202,6 +235,25 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
                 Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
                 Err(message) => ServerEvent::Error { message },
             }
+        }
+        ClientCommand::SetSends { channel_id, reverb, delay, chorus } => {
+            match engine.mixer.set_sends(&channel_id, reverb, delay, chorus) {
+                Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::GetFxParams => ServerEvent::FxParams { snapshot: engine.mixer.fx_snapshot() },
+        ClientCommand::SetReverb { room_size, damping } => {
+            engine.mixer.set_reverb(room_size, damping);
+            ServerEvent::FxParams { snapshot: engine.mixer.fx_snapshot() }
+        }
+        ClientCommand::SetDelay { time_ms, feedback, high_cut_hz } => {
+            engine.mixer.set_delay(time_ms, feedback, high_cut_hz);
+            ServerEvent::FxParams { snapshot: engine.mixer.fx_snapshot() }
+        }
+        ClientCommand::SetChorus { rate_hz, depth_ms } => {
+            engine.mixer.set_chorus(rate_hz, depth_ms);
+            ServerEvent::FxParams { snapshot: engine.mixer.fx_snapshot() }
         }
     }
 }
@@ -289,6 +341,23 @@ pub async fn run_meter_broadcast(engine: Arc<EngineHandle>, meter_tx: broadcast:
         };
         if let Ok(json) = serde_json::to_string(&event) {
             let _ = meter_tx.send(json);
+        }
+    }
+}
+
+pub async fn run_rta_broadcast(engine: Arc<EngineHandle>, meter_tx: broadcast::Sender<String>) {
+    let mut interval = tokio::time::interval(Duration::from_millis(150));
+    let mut analyzer = crate::analyzer::RtaAnalyzer::new(engine.mixer.output_sample_rate());
+    loop {
+        interval.tick().await;
+        if meter_tx.receiver_count() == 0 {
+            continue;
+        }
+        if let Some(bands) = analyzer.compute(&engine.mixer) {
+            let event = ServerEvent::Rta { bands };
+            if let Ok(json) = serde_json::to_string(&event) {
+                let _ = meter_tx.send(json);
+            }
         }
     }
 }

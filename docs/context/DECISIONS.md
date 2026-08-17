@@ -105,11 +105,16 @@ Eventos: `inputDevices`, `outputDevices`, `channels` (cada `ChannelSummary` agor
 **Motivo**: os parâmetros precisam ser escritos por uma thread (IPC) e lidos por outra (callback de áudio) — atomics resolvem isso sem lock nem alocação no caminho crítico. Já o estado do filtro (coeficientes, memória) é inerentemente sequencial e só faz sentido existir dentro do único callback que o processa; colocá-lo em `Arc<Mutex<..>>` seria lock desnecessário no callback de áudio, violando a regra da seção "Regra inegociável" do `ARCHITECTURE.md`.
 **Limitação conhecida**: o `Limiter` do Master (`dsp::Limiter`) não tem lookahead — um envelope follower rápido (attack ~1ms) que pode deixar picos muito curtos (poucas amostras) passarem sem atenuação total. Aceitável para o MVP; revisar se aparecerem clips audíveis em teste real com múltiplos canais altos simultâneos.
 
+## 2026-08-17 — FX buses globais somados no Master (sem canais FX Return dedicados) + FFT via rustfft
+
+**Decisão**: Reverb/Delay/Chorus (`effects.rs`) são processadores globais únicos (uma instância de cada, não por canal), com sends por canal (0-100%, `params::SendsParams`) somados no callback de saída do Master: `wet = reverb.process(reverb_send_sum, ...) + delay.process(delay_send_sum, ...) + chorus.process(chorus_send_sum, ...)`, adicionado ao `dry_sum` dos canais antes do Limiter. Cada `process()` devolve **só o sinal molhado** (sem blend dry/wet interno) porque o "dry" já está no mix via cada canal — evita duplicar o sinal original e dispensa um parâmetro de mix por bus.
+RTA usa a crate `rustfft` (não FFTW/outras): pura Rust, sem dependência de toolchain C externo, rápida o suficiente para 1024 pontos a cada 150ms rodando numa task tokio (fora do callback de áudio).
+**Motivo**: a demo Ui16 (ver observações acima) mostra sends por canal com os parâmetros do processador sendo globais — bate com o pedido do doc de requisitos (seção 13: "efeitos serão processados em buses compartilhados"). Canais de retorno de FX dedicados (com fader/mute próprios, como os "FXR 1-4" observados na demo) ficam para uma iteração futura quando fizer sentido controlar o nível de retorno de cada efeito independentemente — hoje o retorno vai direto pro Master sem controle de nível próprio (além do que os sends já implicam).
+
 ---
 
 ## Pendências a decidir (ainda em aberto)
 
-- Biblioteca de FFT para RTA. Decidir na Etapa 5.
 - Biblioteca de acesso a SQLite no lado Electron (candidata: `better-sqlite3`). Decidir na Etapa 6.
 - Formato/encoder de gravação além de WAV (MP3/FLAC). Decidir na Etapa 7.
 - ~~Navegar/observar a demo Ui16~~ — feito em 2026-08-17, ver seção acima.

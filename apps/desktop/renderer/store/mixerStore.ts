@@ -1,5 +1,15 @@
 import { create } from "zustand";
-import type { EngineChannelSummary, EngineDeviceInfo, EngineEvent } from "../global";
+import type { EngineChannelSummary, EngineDeviceInfo, EngineEvent, FxSnapshot } from "../global";
+
+const DEFAULT_FX: FxSnapshot = {
+  reverbRoomSize: 0.5,
+  reverbDamping: 0.5,
+  delayTimeMs: 350,
+  delayFeedback: 0.35,
+  delayHighCutHz: 5000,
+  chorusRateHz: 0.8,
+  chorusDepthMs: 3,
+};
 
 function send(message: unknown) {
   window.audioEngine?.send(message);
@@ -16,10 +26,14 @@ interface MixerState {
   outputDeviceName: string;
   lastError: string | null;
   editingChannelId: string | null;
+  fxEditorOpen: boolean;
+  fx: FxSnapshot;
+  rtaBands: number[];
 
   setConnected: (connected: boolean) => void;
   handleEvent: (event: EngineEvent) => void;
   setEditingChannel: (channelId: string | null) => void;
+  setFxEditorOpen: (open: boolean) => void;
 
   refreshAll: () => void;
   createChannel: (deviceId: string, name?: string) => void;
@@ -55,6 +69,10 @@ interface MixerState {
       makeupDb?: number;
     }
   ) => void;
+  setSends: (channelId: string, patch: { reverb?: number; delay?: number; chorus?: number }) => void;
+  setReverb: (patch: { roomSize?: number; damping?: number }) => void;
+  setDelay: (patch: { timeMs?: number; feedback?: number; highCutHz?: number }) => void;
+  setChorus: (patch: { rateHz?: number; depthMs?: number }) => void;
 }
 
 export const useMixerStore = create<MixerState>((set) => ({
@@ -68,9 +86,13 @@ export const useMixerStore = create<MixerState>((set) => ({
   outputDeviceName: "",
   lastError: null,
   editingChannelId: null,
+  fxEditorOpen: false,
+  fx: DEFAULT_FX,
+  rtaBands: [],
 
   setConnected: (connected) => set({ connected }),
   setEditingChannel: (channelId) => set({ editingChannelId: channelId }),
+  setFxEditorOpen: (open) => set({ fxEditorOpen: open }),
 
   handleEvent: (event) => {
     switch (event.type) {
@@ -124,6 +146,22 @@ export const useMixerStore = create<MixerState>((set) => ({
       case "status":
         set({ outputDeviceName: event.outputDeviceName });
         break;
+      case "fxParams":
+        set({
+          fx: {
+            reverbRoomSize: event.reverbRoomSize,
+            reverbDamping: event.reverbDamping,
+            delayTimeMs: event.delayTimeMs,
+            delayFeedback: event.delayFeedback,
+            delayHighCutHz: event.delayHighCutHz,
+            chorusRateHz: event.chorusRateHz,
+            chorusDepthMs: event.chorusDepthMs,
+          },
+        });
+        break;
+      case "rta":
+        set({ rtaBands: event.bands });
+        break;
       case "error":
         set({ lastError: event.message });
         console.error("[audio-engine]", event.message);
@@ -136,6 +174,7 @@ export const useMixerStore = create<MixerState>((set) => ({
     send({ type: "listOutputDevices" });
     send({ type: "listChannels" });
     send({ type: "getStatus" });
+    send({ type: "getFxParams" });
   },
   createChannel: (deviceId, name) => send({ type: "createChannel", deviceId, name }),
   removeChannel: (channelId) => send({ type: "removeChannel", channelId }),
@@ -146,4 +185,8 @@ export const useMixerStore = create<MixerState>((set) => ({
   setEqBand: (channelId, band, patch) => send({ type: "setEqBand", channelId, band, ...patch }),
   setGate: (channelId, patch) => send({ type: "setGate", channelId, ...patch }),
   setCompressor: (channelId, patch) => send({ type: "setCompressor", channelId, ...patch }),
+  setSends: (channelId, patch) => send({ type: "setSends", channelId, ...patch }),
+  setReverb: (patch) => send({ type: "setReverb", ...patch }),
+  setDelay: (patch) => send({ type: "setDelay", ...patch }),
+  setChorus: (patch) => send({ type: "setChorus", ...patch }),
 }));

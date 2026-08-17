@@ -4,8 +4,10 @@
 //! real, e um servidor IPC (WebSocket local) para o Electron enviar
 //! comandos e receber telemetria. Ver docs/context/ARCHITECTURE.md.
 
+mod analyzer;
 mod device;
 mod dsp;
+mod effects;
 mod engine;
 mod ipc;
 mod params;
@@ -29,8 +31,10 @@ async fn main() {
         engine.clone(),
         meter_tx.clone(),
     ));
+    let rta_task = tokio::spawn(ipc::run_rta_broadcast(engine.clone(), meter_tx.clone()));
 
     ipc::run_server(engine, meter_tx).await;
 
     meter_task.abort();
+    rta_task.abort();
 }

@@ -38,11 +38,28 @@ export interface CompressorSnapshot {
   makeupDb: number;
 }
 
+export interface SendsSnapshot {
+  reverb: number;
+  delay: number;
+  chorus: number;
+}
+
 export interface ChannelDspSnapshot {
   hpf: HpfSnapshot;
   eq: [EqBandSnapshot, EqBandSnapshot, EqBandSnapshot, EqBandSnapshot];
   gate: GateSnapshot;
   compressor: CompressorSnapshot;
+  sends: SendsSnapshot;
+}
+
+export interface FxSnapshot {
+  reverbRoomSize: number;
+  reverbDamping: number;
+  delayTimeMs: number;
+  delayFeedback: number;
+  delayHighCutHz: number;
+  chorusRateHz: number;
+  chorusDepthMs: number;
 }
 
 export interface EngineChannelSummary {
@@ -63,6 +80,8 @@ export type EngineEvent =
   | { type: "meters"; channels: { id: string; peak: number }[]; masterPeak: number }
   | { type: "outputDeviceChanged"; deviceName: string }
   | { type: "status"; outputDeviceName: string }
+  | ({ type: "fxParams" } & FxSnapshot)
+  | { type: "rta"; bands: number[] }
   | { type: "error"; message: string };
 
 declare global {

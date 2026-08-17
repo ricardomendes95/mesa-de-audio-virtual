@@ -6,6 +6,8 @@ import { ChannelStrip } from "../components/ChannelStrip";
 import { MasterStrip } from "../components/MasterStrip";
 import { SidePanel } from "../components/SidePanel";
 import { ChannelEditPanel } from "../components/ChannelEditPanel";
+import { FxEditorPanel } from "../components/FxEditorPanel";
+import { RtaDisplay } from "../components/RtaDisplay";
 
 export default function MixerPage() {
   const connected = useMixerStore((s) => s.connected);
@@ -15,6 +17,7 @@ export default function MixerPage() {
   const channelOrder = useMixerStore((s) => s.channelOrder);
   const channels = useMixerStore((s) => s.channels);
   const peaks = useMixerStore((s) => s.peaks);
+  const setFxEditorOpen = useMixerStore((s) => s.setFxEditorOpen);
 
   useEffect(() => {
     if (!window.audioEngine) {
@@ -36,9 +39,15 @@ export default function MixerPage() {
     <>
       <div className="topbar">
         <strong>Mesa de Audio Virtual</strong>
-        <span className={`status ${connected ? "connected" : "disconnected"}`}>
-          {connected ? "Audio Engine conectado" : "Audio Engine desconectado"}
-        </span>
+        <div className="topbar-right">
+          <RtaDisplay />
+          <button className="topbar-btn" onClick={() => setFxEditorOpen(true)}>
+            FX SENDS
+          </button>
+          <span className={`status ${connected ? "connected" : "disconnected"}`}>
+            {connected ? "Audio Engine conectado" : "Audio Engine desconectado"}
+          </span>
+        </div>
       </div>
       <div className="layout">
         <SidePanel />
@@ -50,6 +59,7 @@ export default function MixerPage() {
         </div>
       </div>
       <ChannelEditPanel />
+      <FxEditorPanel />
     </>
   );
 }
