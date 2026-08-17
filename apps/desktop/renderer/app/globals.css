@@ -566,7 +566,7 @@ label.edit-field input[type="range"] {
 .eq-layout {
   flex: 1 1 auto;
   display: grid;
-  grid-template-columns: 1fr 140px;
+  grid-template-columns: 1fr 230px;
   grid-template-rows: 1fr auto;
   min-width: 0;
   min-height: 0;
@@ -662,21 +662,30 @@ label.edit-field input[type="range"] {
   grid-column: 2;
   grid-row: 1 / span 2;
   display: flex;
-  flex-direction: column;
-  align-items: center;
+  flex-direction: row;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  align-content: flex-start;
+  justify-content: center;
   padding: 12px 10px;
   border-left: 1px solid #2a2d35;
   overflow-y: auto;
-  gap: 4px;
+  gap: 4px 10px;
 }
 
 .eq-side-title {
+  flex-basis: 100%;
   font-size: 10px;
   font-weight: 700;
   letter-spacing: 0.06em;
   color: #999;
   margin-bottom: 6px;
   text-align: center;
+}
+
+.eq-side > button.mute-btn {
+  flex-basis: 100%;
+  margin: 4px auto 8px;
 }
 
 .eq-footer {
@@ -699,7 +708,7 @@ label.edit-field input[type="range"] {
   flex-direction: column;
   align-items: center;
   gap: 2px;
-  margin: 6px 0;
+  width: 46px;
   height: 130px;
 }
 .vert-slider-label {
