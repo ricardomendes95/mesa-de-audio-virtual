@@ -11,6 +11,8 @@ pnpm run dev           # na raiz do repo — sobe tudo junto
 
 `pnpm run dev` builda o `audio-engine` (cargo), sobe o Next.js (`next dev`), compila o Electron em watch (`tsc --watch`) e abre a janela do app assim que o Next e o build do Electron estiverem prontos (via `concurrently` + `wait-on`, script raiz em `package.json`). Se o `better-sqlite3` parar de carregar no Electron após um `pnpm install` do zero (erro de `NODE_MODULE_VERSION`), rodar `pnpm run rebuild-native` dentro de `apps/desktop/electron` (ver `DECISIONS.md`).
 
+**Importante no Windows**: Ctrl+C no `pnpm run dev` **não mata de forma confiável** os processos filhos (Electron costuma sobreviver, junto com processos `node` do Next.js). Depois de interromper, rode `pnpm run stop` (na raiz) para encerrar tudo antes de rodar `pnpm run dev` de novo — senão a porta do IPC (47812) ou do Next (3000) pode ficar presa em `TIME_WAIT`/em uso por um processo órfão. `pnpm run stop` só mata processos `node` cuja linha de comando referencia este projeto (não afeta outros apps Node do usuário).
+
 ## Visão geral
 
 ```text

@@ -9,7 +9,8 @@
   "packageManager": "pnpm@11.22.0",
   "scripts": {
     "build:engine": "cargo build --manifest-path audio-engine/Cargo.toml",
-    "dev": "pnpm run build:engine && concurrently -k -n RENDERER,ELECTRON-TS,ELECTRON \"pnpm --filter @mesa/renderer dev\" \"pnpm --filter @mesa/electron dev\" \"wait-on tcp:3000 apps/desktop/electron/dist/main.js && pnpm --filter @mesa/electron start\""
+    "dev": "pnpm run build:engine && concurrently -k -n RENDERER,ELECTRON-TS,ELECTRON \"pnpm --filter @mesa/renderer dev\" \"pnpm --filter @mesa/electron dev\" \"wait-on tcp:3000 apps/desktop/electron/dist/main.js && pnpm --filter @mesa/electron start\"",
+    "stop": "node scripts/stop.js"
   },
   "devDependencies": {
     "concurrently": "^9.0.0",
