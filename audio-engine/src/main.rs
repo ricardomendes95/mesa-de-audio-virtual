@@ -5,8 +5,10 @@
 //! comandos e receber telemetria. Ver docs/context/ARCHITECTURE.md.
 
 mod device;
+mod dsp;
 mod engine;
 mod ipc;
+mod params;
 
 use tokio::sync::broadcast;
 

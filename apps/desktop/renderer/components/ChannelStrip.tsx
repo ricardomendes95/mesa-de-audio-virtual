@@ -14,6 +14,7 @@ export function ChannelStrip({ channel, peak }: { channel: EngineChannelSummary;
   const setGain = useMixerStore((s) => s.setGain);
   const setMute = useMixerStore((s) => s.setMute);
   const removeChannel = useMixerStore((s) => s.removeChannel);
+  const setEditingChannel = useMixerStore((s) => s.setEditingChannel);
 
   return (
     <div className="channel-strip">
@@ -43,7 +44,12 @@ export function ChannelStrip({ channel, peak }: { channel: EngineChannelSummary;
           ✕
         </button>
       </div>
-      <div className="channel-name" title={channel.deviceName}>
+      <div
+        className="channel-name"
+        title={`${channel.deviceName} — clique para editar EQ/Gate/Compressor`}
+        onClick={() => setEditingChannel(channel.id)}
+        style={{ cursor: "pointer" }}
+      >
         {channel.name}
       </div>
     </div>

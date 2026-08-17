@@ -45,6 +45,53 @@ enum ClientCommand {
         #[serde(rename = "deviceId")]
         device_id: String,
     },
+    SetHpf {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        enabled: Option<bool>,
+        #[serde(rename = "freqHz")]
+        freq_hz: Option<f32>,
+    },
+    SetEqBand {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        band: usize,
+        enabled: Option<bool>,
+        #[serde(rename = "freqHz")]
+        freq_hz: Option<f32>,
+        #[serde(rename = "gainDb")]
+        gain_db: Option<f32>,
+        q: Option<f32>,
+    },
+    SetGate {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        enabled: Option<bool>,
+        #[serde(rename = "thresholdDb")]
+        threshold_db: Option<f32>,
+        #[serde(rename = "attackMs")]
+        attack_ms: Option<f32>,
+        #[serde(rename = "holdMs")]
+        hold_ms: Option<f32>,
+        #[serde(rename = "releaseMs")]
+        release_ms: Option<f32>,
+        #[serde(rename = "rangeDb")]
+        range_db: Option<f32>,
+    },
+    SetCompressor {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        enabled: Option<bool>,
+        #[serde(rename = "thresholdDb")]
+        threshold_db: Option<f32>,
+        ratio: Option<f32>,
+        #[serde(rename = "attackMs")]
+        attack_ms: Option<f32>,
+        #[serde(rename = "releaseMs")]
+        release_ms: Option<f32>,
+        #[serde(rename = "makeupDb")]
+        makeup_db: Option<f32>,
+    },
 }
 
 #[derive(Serialize)]
@@ -129,6 +176,30 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
                 Ok(()) => ServerEvent::OutputDeviceChanged {
                     device_name: engine.mixer.output_device_name.lock().unwrap().clone(),
                 },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetHpf { channel_id, enabled, freq_hz } => {
+            match engine.mixer.set_hpf(&channel_id, enabled, freq_hz) {
+                Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetEqBand { channel_id, band, enabled, freq_hz, gain_db, q } => {
+            match engine.mixer.set_eq_band(&channel_id, band, enabled, freq_hz, gain_db, q) {
+                Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetGate { channel_id, enabled, threshold_db, attack_ms, hold_ms, release_ms, range_db } => {
+            match engine.mixer.set_gate(&channel_id, enabled, threshold_db, attack_ms, hold_ms, release_ms, range_db) {
+                Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetCompressor { channel_id, enabled, threshold_db, ratio, attack_ms, release_ms, makeup_db } => {
+            match engine.mixer.set_compressor(&channel_id, enabled, threshold_db, ratio, attack_ms, release_ms, makeup_db) {
+                Ok(()) => ServerEvent::Channels { channels: engine.mixer.list_channels() },
                 Err(message) => ServerEvent::Error { message },
             }
         }

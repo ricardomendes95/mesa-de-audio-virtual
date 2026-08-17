@@ -212,3 +212,80 @@ select.output-select {
   display: flex;
   height: calc(100vh - 41px);
 }
+
+.edit-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 50;
+}
+
+.edit-panel {
+  width: min(820px, 90vw);
+  max-height: 85vh;
+  overflow-y: auto;
+  background: #181a20;
+  border: 1px solid #2f3340;
+  border-radius: 8px;
+  padding: 16px 20px;
+}
+
+.edit-panel-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid #2a2d35;
+}
+.edit-panel-header button {
+  border: 1px solid #444;
+  background: #23262e;
+  color: #ccc;
+  padding: 4px 10px;
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.edit-columns {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 24px;
+}
+
+.edit-column h4 {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: #888;
+  margin: 16px 0 6px;
+}
+
+.edit-section-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin: 10px 0 4px;
+  font-size: 12px;
+}
+
+.eq-band {
+  padding: 6px 8px;
+  margin-bottom: 8px;
+  background: #1e2128;
+  border-radius: 4px;
+}
+
+label.edit-field {
+  display: block;
+  font-size: 11px;
+  color: #ccc;
+  margin: 4px 0;
+}
+label.edit-field input[type="range"] {
+  width: 100%;
+  accent-color: #6fd0ff;
+}

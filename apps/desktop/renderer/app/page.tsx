@@ -5,6 +5,7 @@ import { useMixerStore } from "../store/mixerStore";
 import { ChannelStrip } from "../components/ChannelStrip";
 import { MasterStrip } from "../components/MasterStrip";
 import { SidePanel } from "../components/SidePanel";
+import { ChannelEditPanel } from "../components/ChannelEditPanel";
 
 export default function MixerPage() {
   const connected = useMixerStore((s) => s.connected);
@@ -48,6 +49,7 @@ export default function MixerPage() {
           <MasterStrip />
         </div>
       </div>
+      <ChannelEditPanel />
     </>
   );
 }

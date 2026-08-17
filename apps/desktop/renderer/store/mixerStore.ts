@@ -15,9 +15,11 @@ interface MixerState {
   masterPeak: number;
   outputDeviceName: string;
   lastError: string | null;
+  editingChannelId: string | null;
 
   setConnected: (connected: boolean) => void;
   handleEvent: (event: EngineEvent) => void;
+  setEditingChannel: (channelId: string | null) => void;
 
   refreshAll: () => void;
   createChannel: (deviceId: string, name?: string) => void;
@@ -25,6 +27,34 @@ interface MixerState {
   setGain: (channelId: string, db: number) => void;
   setMute: (channelId: string, muted: boolean) => void;
   setOutputDevice: (deviceId: string) => void;
+  setHpf: (channelId: string, patch: { enabled?: boolean; freqHz?: number }) => void;
+  setEqBand: (
+    channelId: string,
+    band: number,
+    patch: { enabled?: boolean; freqHz?: number; gainDb?: number; q?: number }
+  ) => void;
+  setGate: (
+    channelId: string,
+    patch: {
+      enabled?: boolean;
+      thresholdDb?: number;
+      attackMs?: number;
+      holdMs?: number;
+      releaseMs?: number;
+      rangeDb?: number;
+    }
+  ) => void;
+  setCompressor: (
+    channelId: string,
+    patch: {
+      enabled?: boolean;
+      thresholdDb?: number;
+      ratio?: number;
+      attackMs?: number;
+      releaseMs?: number;
+      makeupDb?: number;
+    }
+  ) => void;
 }
 
 export const useMixerStore = create<MixerState>((set) => ({
@@ -37,8 +67,10 @@ export const useMixerStore = create<MixerState>((set) => ({
   masterPeak: 0,
   outputDeviceName: "",
   lastError: null,
+  editingChannelId: null,
 
   setConnected: (connected) => set({ connected }),
+  setEditingChannel: (channelId) => set({ editingChannelId: channelId }),
 
   handleEvent: (event) => {
     switch (event.type) {
@@ -110,4 +142,8 @@ export const useMixerStore = create<MixerState>((set) => ({
   setGain: (channelId, db) => send({ type: "setGain", channelId, db }),
   setMute: (channelId, muted) => send({ type: "setMute", channelId, muted }),
   setOutputDevice: (deviceId) => send({ type: "setOutputDevice", deviceId }),
+  setHpf: (channelId, patch) => send({ type: "setHpf", channelId, ...patch }),
+  setEqBand: (channelId, band, patch) => send({ type: "setEqBand", channelId, band, ...patch }),
+  setGate: (channelId, patch) => send({ type: "setGate", channelId, ...patch }),
+  setCompressor: (channelId, patch) => send({ type: "setCompressor", channelId, ...patch }),
 }));

@@ -21,6 +21,9 @@ export function MasterStrip() {
           <div className="vu-meter-fill" style={{ height: `${peakToPercent(masterPeak)}%` }} />
         </div>
       </div>
+      <div className="channel-buttons" style={{ visibility: "hidden" }}>
+        <button className="mute-btn">MUTE</button>
+      </div>
       <div className="channel-name" title={outputDeviceName}>
         {outputDeviceName || "sem saida"}
       </div>

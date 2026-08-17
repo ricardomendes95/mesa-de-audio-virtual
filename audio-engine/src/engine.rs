@@ -29,6 +29,8 @@ use std::sync::{Arc, Mutex};
 use tokio::sync::oneshot;
 
 use crate::device;
+use crate::dsp;
+use crate::params::{ChannelDspSnapshot, ChannelParams};
 
 fn f32_atomic(v: f32) -> AtomicU32 {
     AtomicU32::new(v.to_bits())
@@ -48,6 +50,7 @@ struct ChannelDsp {
     muted: Arc<AtomicBool>,
     peak: Arc<AtomicU32>,
     consumer: HeapCons<f32>,
+    params: Arc<ChannelParams>,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -58,6 +61,7 @@ pub struct ChannelSummary {
     pub device_name: String,
     pub gain_db: f32,
     pub muted: bool,
+    pub dsp: ChannelDspSnapshot,
 }
 
 #[derive(Serialize, Clone, Debug)]
@@ -116,8 +120,65 @@ impl Mixer {
                 device_name: h.device_name.clone(),
                 gain_db: load_f32(&h.gain_db),
                 muted: h.muted.load(Ordering::Relaxed),
+                dsp: h.params.snapshot(),
             })
             .collect()
+    }
+
+    pub fn set_hpf(&self, channel_id: &str, enabled: Option<bool>, freq_hz: Option<f32>) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_hpf(enabled, freq_hz);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_eq_band(
+        &self,
+        channel_id: &str,
+        band: usize,
+        enabled: Option<bool>,
+        freq_hz: Option<f32>,
+        gain_db: Option<f32>,
+        q: Option<f32>,
+    ) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_eq_band(band, enabled, freq_hz, gain_db, q)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_gate(
+        &self,
+        channel_id: &str,
+        enabled: Option<bool>,
+        threshold_db: Option<f32>,
+        attack_ms: Option<f32>,
+        hold_ms: Option<f32>,
+        release_ms: Option<f32>,
+        range_db: Option<f32>,
+    ) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_gate(enabled, threshold_db, attack_ms, hold_ms, release_ms, range_db);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn set_compressor(
+        &self,
+        channel_id: &str,
+        enabled: Option<bool>,
+        threshold_db: Option<f32>,
+        ratio: Option<f32>,
+        attack_ms: Option<f32>,
+        release_ms: Option<f32>,
+        makeup_db: Option<f32>,
+    ) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_compressor(enabled, threshold_db, ratio, attack_ms, release_ms, makeup_db);
+        Ok(())
     }
 
     pub fn drain_meters(&self) -> MeterSnapshot {
@@ -265,6 +326,10 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
     let stream_config: StreamConfig = config.config();
     let out_channels = stream_config.channels as usize;
 
+    let sample_rate = stream_config.sample_rate.0 as f32;
+    let mut limiter = dsp::Limiter::new();
+    const MASTER_CEILING_DB: f32 = -0.3;
+
     let stream = device
         .build_output_stream(
             &stream_config,
@@ -276,7 +341,7 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
                         for handle in guard.values_mut() {
                             sum += handle.consumer.try_pop().unwrap_or(0.0);
                         }
-                        sum = sum.clamp(-1.0, 1.0);
+                        sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
                         local_peak = local_peak.max(sum.abs());
                         for s in frame.iter_mut() {
                             *s = sum;
@@ -315,6 +380,7 @@ fn create_channel(
     }
     let stream_config: StreamConfig = config.config();
     let in_channels = stream_config.channels as usize;
+    let sample_rate = stream_config.sample_rate.0 as f32;
     let out_sr = mixer.output_sample_rate.load(Ordering::Relaxed).max(1);
 
     let ring = HeapRb::<f32>::new(((out_sr as usize) / 5).max(4096));
@@ -323,10 +389,23 @@ fn create_channel(
     let gain_db = Arc::new(f32_atomic(0.0));
     let muted = Arc::new(AtomicBool::new(false));
     let peak = Arc::new(f32_atomic(0.0));
+    let params = Arc::new(ChannelParams::default());
 
     let gain_cb = Arc::clone(&gain_db);
     let muted_cb = Arc::clone(&muted);
     let peak_cb = Arc::clone(&peak);
+    let params_cb = Arc::clone(&params);
+
+    // Estado interno do pipeline (coeficientes + memoria dos filtros,
+    // envelopes de gate/compressor). Vive so dentro desta closure -- nunca
+    // acessado por outra thread. Recalculado apenas quando os atomics
+    // (params_cb) mudam de valor, comparando com o ultimo valor usado.
+    let mut hpf_biquad = dsp::Biquad::default();
+    let mut hpf_last_freq = -1.0f32;
+    let mut eq_biquads = [dsp::Biquad::default(); 4];
+    let mut eq_last = [(f32::NAN, f32::NAN, f32::NAN); 4]; // (freq, gain, q) por banda
+    let mut gate = dsp::Gate::new();
+    let mut compressor = dsp::Compressor::new();
 
     let stream = device
         .build_input_stream(
@@ -334,10 +413,68 @@ fn create_channel(
             move |data: &[f32], _| {
                 let gain = 10f32.powf(load_f32(&gain_cb) / 20.0);
                 let is_muted = muted_cb.load(Ordering::Relaxed);
+
+                let hpf_enabled = params_cb.hpf.enabled.load(Ordering::Relaxed);
+                let hpf_freq = load_f32(&params_cb.hpf.freq_hz);
+                if hpf_enabled && hpf_freq != hpf_last_freq {
+                    hpf_biquad = dsp::Biquad::highpass(sample_rate, hpf_freq, 0.707);
+                    hpf_last_freq = hpf_freq;
+                }
+
+                for (i, band) in params_cb.eq.iter().enumerate() {
+                    if !band.enabled.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    let f = load_f32(&band.freq_hz);
+                    let g = load_f32(&band.gain_db);
+                    let q = load_f32(&band.q);
+                    if (f, g, q) != eq_last[i] {
+                        eq_biquads[i] = dsp::Biquad::peaking(sample_rate, f, g, q);
+                        eq_last[i] = (f, g, q);
+                    }
+                }
+
+                let gate_enabled = params_cb.gate.enabled.load(Ordering::Relaxed);
+                let gate_threshold = load_f32(&params_cb.gate.threshold_db);
+                let gate_attack = load_f32(&params_cb.gate.attack_ms);
+                let gate_hold = load_f32(&params_cb.gate.hold_ms);
+                let gate_release = load_f32(&params_cb.gate.release_ms);
+                let gate_range = load_f32(&params_cb.gate.range_db);
+
+                let comp_enabled = params_cb.compressor.enabled.load(Ordering::Relaxed);
+                let comp_threshold = load_f32(&params_cb.compressor.threshold_db);
+                let comp_ratio = load_f32(&params_cb.compressor.ratio);
+                let comp_attack = load_f32(&params_cb.compressor.attack_ms);
+                let comp_release = load_f32(&params_cb.compressor.release_ms);
+                let comp_makeup = load_f32(&params_cb.compressor.makeup_db);
+
                 let mut local_peak = 0.0f32;
                 for frame in data.chunks(in_channels) {
                     let mono = frame.iter().sum::<f32>() / in_channels as f32;
-                    let processed = if is_muted { 0.0 } else { mono * gain };
+                    let mut sample = mono * gain;
+
+                    if hpf_enabled {
+                        sample = hpf_biquad.process(sample);
+                    }
+                    if gate_enabled {
+                        sample = gate.process(
+                            sample, sample_rate, gate_threshold, gate_attack, gate_hold,
+                            gate_release, gate_range,
+                        );
+                    }
+                    for (i, band) in params_cb.eq.iter().enumerate() {
+                        if band.enabled.load(Ordering::Relaxed) {
+                            sample = eq_biquads[i].process(sample);
+                        }
+                    }
+                    if comp_enabled {
+                        sample = compressor.process(
+                            sample, sample_rate, comp_threshold, comp_ratio, comp_attack,
+                            comp_release, comp_makeup,
+                        );
+                    }
+
+                    let processed = if is_muted { 0.0 } else { sample };
                     local_peak = local_peak.max(processed.abs());
                     let _ = producer.try_push(processed);
                 }
@@ -355,6 +492,7 @@ fn create_channel(
 
     let id = uuid::Uuid::new_v4().to_string();
     let channel_name = name.unwrap_or_else(|| device_id.to_string());
+    let dsp_snapshot = params.snapshot();
 
     mixer.channels.lock().unwrap().insert(
         id.clone(),
@@ -365,6 +503,7 @@ fn create_channel(
             muted,
             peak,
             consumer,
+            params,
         },
     );
     streams.insert(id.clone(), stream);
@@ -375,5 +514,6 @@ fn create_channel(
         device_name: device_id.to_string(),
         gain_db: 0.0,
         muted: false,
+        dsp: dsp_snapshot,
     })
 }

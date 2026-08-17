@@ -8,12 +8,50 @@ export interface EngineDeviceInfo {
   isDefault: boolean;
 }
 
+export interface HpfSnapshot {
+  enabled: boolean;
+  freqHz: number;
+}
+
+export interface EqBandSnapshot {
+  enabled: boolean;
+  freqHz: number;
+  gainDb: number;
+  q: number;
+}
+
+export interface GateSnapshot {
+  enabled: boolean;
+  thresholdDb: number;
+  attackMs: number;
+  holdMs: number;
+  releaseMs: number;
+  rangeDb: number;
+}
+
+export interface CompressorSnapshot {
+  enabled: boolean;
+  thresholdDb: number;
+  ratio: number;
+  attackMs: number;
+  releaseMs: number;
+  makeupDb: number;
+}
+
+export interface ChannelDspSnapshot {
+  hpf: HpfSnapshot;
+  eq: [EqBandSnapshot, EqBandSnapshot, EqBandSnapshot, EqBandSnapshot];
+  gate: GateSnapshot;
+  compressor: CompressorSnapshot;
+}
+
 export interface EngineChannelSummary {
   id: string;
   name: string;
   deviceName: string;
   gainDb: number;
   muted: boolean;
+  dsp: ChannelDspSnapshot;
 }
 
 export type EngineEvent =
