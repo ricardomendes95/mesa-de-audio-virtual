@@ -119,10 +119,14 @@ RTA usa a crate `rustfft` (não FFTW/outras): pura Rust, sem dependência de too
 **Quando rodar de novo**: sempre que `pnpm install` reinstalar o `better-sqlite3` do zero (ex: `node_modules` apagado, lockfile mudou a versão do pacote) ou a versão do Electron for atualizada no `package.json`. Sintoma de esquecer: o app crasha na inicialização com `UnhandledPromiseRejectionWarning: ... NODE_MODULE_VERSION ...` assim que `openDatabase()` é chamado.
 **Motivo de não automatizar via `postinstall`**: rodar `node-gyp rebuild` sempre que qualquer `pnpm install` acontece adicionaria minutos a instalações que nem tocaram nesse pacote, e exige toolchain de build (Python + MSVC) presente — mais seguro deixar explícito e documentado do que surpreender uma instalação normal com uma recompilação C++.
 
+## 2026-08-17 — Gravação em thread dedicada (padrão igual ao RTA) + WAV puro, sem roteamento duplo de saída
+
+**Decisão**: `recording.rs` segue exatamente o mesmo padrão do RTA (`analyzer.rs`): um ring buffer sempre alimentado pelo callback de saída do Master (pós-limiter), drenado por uma thread dedicada não-async que só escreve em disco quando `active` está true. Formato: WAV mono 16-bit via `hound` (não MP3/FLAC — resolve a pendência que estava em aberto desde a Etapa 5: WAV já é sem perdas, sem dependência de codec C externo, e suficiente pro MVP; codecs com perda ficam para quando houver pedido real).
+**Decisão relacionada**: **não implementamos roteamento duplo de saída** (Monitor físico + Saída virtual simultâneos). O motor mantém **um único stream de saída ativo por vez** (`__output__` em `engine.rs`); `setOutputDevice` troca esse dispositivo, não adiciona um segundo. Isso significa que RF-15 ("Ouvir Saída") e RF-16 ("Virtual Output") **compartilham o mesmo slot** — hoje o usuário escolhe UM dispositivo (físico ou virtual) por vez, não ambos ao mesmo tempo.
+**Motivo**: dois dispositivos de saída simultâneos exigiriam ler o MESMO sinal do Master em dois callbacks de `cpal` com clocks de hardware independentes e buffer sizes potencialmente diferentes — exatamente o problema de sincronização multi-dispositivo que a seção "Importante sobre múltiplos dispositivos" do doc de requisitos pede pra validar com cuidado antes de avançar, não uma coisa pra resolver de forma apressada dentro do escopo já grande da Etapa 7. A saída virtual (RF-16, Estratégia A) ainda funciona plenamente para o caso de uso principal do doc (usuário seleciona o VB-CABLE como saída e outros apps o veem como microfone) — só não permite ouvir no fone *ao mesmo tempo* que a saída virtual está ativa. Documentado aqui para não ser confundido com um MVP incompleto por descuido; é uma decisão deliberada de escopo.
+
 ---
 
 ## Pendências a decidir (ainda em aberto)
 
-- Formato/encoder de gravação além de WAV (MP3/FLAC). Decidir na Etapa 7.
-- ~~Navegar/observar a demo Ui16~~ — feito em 2026-08-17, ver seção acima.
-- Navegar/observar a demo Ui16 (https://www.soundcraft.com/ui-demo/mixer.html) para extrair referências de layout — pendente de acesso ao browser ou prints do usuário.
+- Nenhuma pendência tecnica em aberto no momento — todas as levantadas ate a Etapa 7 foram decididas (ver entradas acima). Novas pendencias surgem conforme a Etapa 8 avança.

@@ -9,6 +9,7 @@ import { ChannelEditPanel } from "../components/ChannelEditPanel";
 import { FxEditorPanel } from "../components/FxEditorPanel";
 import { RtaDisplay } from "../components/RtaDisplay";
 import { OfflineChannelsBanner } from "../components/OfflineChannelsBanner";
+import { RecordButton } from "../components/RecordButton";
 import { setupAutoSave } from "../store/persistence";
 
 export default function MixerPage() {
@@ -45,6 +46,7 @@ export default function MixerPage() {
         <strong>Mesa de Audio Virtual</strong>
         <div className="topbar-right">
           <RtaDisplay />
+          <RecordButton />
           <button className="topbar-btn" onClick={() => setFxEditorOpen(true)}>
             FX SENDS
           </button>

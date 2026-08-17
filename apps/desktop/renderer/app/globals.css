@@ -324,6 +324,18 @@ label.edit-field input[type="range"] {
   background: #2f333e;
 }
 
+.record-btn.active {
+  background: #c0392b;
+  border-color: #e74c3c;
+  color: #fff;
+  animation: rec-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes rec-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.7; }
+}
+
 .topbar-right {
   display: flex;
   align-items: center;

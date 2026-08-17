@@ -49,6 +49,8 @@ function connectToEngine() {
   ws.on("open", () => {
     console.log("[main] Conectado ao Audio Engine via IPC.");
     mainWindow?.webContents.send("engine:connection", { connected: true });
+    const recordingsDir = path.join(app.getPath("userData"), "recordings");
+    ws?.send(JSON.stringify({ type: "setRecordingsDir", path: recordingsDir }));
   });
 
   ws.on("message", (data) => {

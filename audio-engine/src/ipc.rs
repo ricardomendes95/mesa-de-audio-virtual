@@ -118,6 +118,11 @@ enum ClientCommand {
         #[serde(rename = "depthMs")]
         depth_ms: Option<f32>,
     },
+    SetRecordingsDir {
+        path: String,
+    },
+    StartRecording,
+    StopRecording,
 }
 
 #[derive(Serialize)]
@@ -143,7 +148,15 @@ enum ServerEvent {
         channels: Vec<crate::engine::ChannelMeter>,
         #[serde(rename = "masterPeak")]
         master_peak: f32,
+        #[serde(rename = "recordingActive")]
+        recording_active: bool,
+        #[serde(rename = "recordingElapsedSeconds")]
+        recording_elapsed_seconds: u32,
     },
+    RecordingStarted {
+        path: String,
+    },
+    RecordingStopped,
     OutputDeviceChanged {
         #[serde(rename = "deviceName")]
         device_name: String,
@@ -255,6 +268,18 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
             engine.mixer.set_chorus(rate_hz, depth_ms);
             ServerEvent::FxParams { snapshot: engine.mixer.fx_snapshot() }
         }
+        ClientCommand::SetRecordingsDir { path } => {
+            engine.mixer.set_recordings_dir(path);
+            ServerEvent::Status { output_device_name: engine.mixer.output_device_name.lock().unwrap().clone() }
+        }
+        ClientCommand::StartRecording => match engine.start_recording().await {
+            Ok(path) => ServerEvent::RecordingStarted { path },
+            Err(message) => ServerEvent::Error { message },
+        },
+        ClientCommand::StopRecording => match engine.stop_recording().await {
+            Ok(()) => ServerEvent::RecordingStopped,
+            Err(message) => ServerEvent::Error { message },
+        },
     }
 }
 
@@ -338,6 +363,8 @@ pub async fn run_meter_broadcast(engine: Arc<EngineHandle>, meter_tx: broadcast:
         let event = ServerEvent::Meters {
             channels: snapshot.channels,
             master_peak: snapshot.master_peak,
+            recording_active: engine.recorder.is_active(),
+            recording_elapsed_seconds: engine.recorder.elapsed_seconds(),
         };
         if let Ok(json) = serde_json::to_string(&event) {
             let _ = meter_tx.send(json);

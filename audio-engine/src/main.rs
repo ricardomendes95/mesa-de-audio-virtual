@@ -11,6 +11,7 @@ mod effects;
 mod engine;
 mod ipc;
 mod params;
+mod recording;
 
 use tokio::sync::broadcast;
 

@@ -32,6 +32,7 @@ use crate::device;
 use crate::dsp;
 use crate::effects;
 use crate::params::{ChannelDspSnapshot, ChannelParams, FxParams, FxSnapshot};
+use crate::recording::{self, RecorderHandle};
 
 fn f32_atomic(v: f32) -> AtomicU32 {
     AtomicU32::new(v.to_bits())
@@ -88,6 +89,15 @@ pub struct Mixer {
     /// Amostras do Master (mono, pos-limiter) para o RTA. Consumidas
     /// periodicamente por `analyzer::RtaAnalyzer` (ver ipc.rs).
     pub rta_consumer: Mutex<Option<HeapCons<f32>>>,
+    /// Amostras do Master (mono, pos-limiter) para o gravador. Consumidas
+    /// continuamente pela thread de `recording.rs` (so escritas em disco
+    /// quando ha uma gravacao ativa; descartadas caso contrario).
+    pub recording_consumer: Mutex<Option<HeapCons<f32>>>,
+    /// Pasta onde os WAVs sao salvos -- setada pelo Electron via IPC logo
+    /// apos conectar (`setRecordingsDir`), para cair dentro do app-data
+    /// (userData/recordings), consistente com o SQLite. Fallback relativo
+    /// "recordings" se nunca for setada (ex: engine rodado standalone).
+    pub recordings_dir: Mutex<String>,
 }
 
 impl Mixer {
@@ -99,6 +109,8 @@ impl Mixer {
             output_device_name: Mutex::new(String::new()),
             fx: FxParams::default(),
             rta_consumer: Mutex::new(None),
+            recording_consumer: Mutex::new(None),
+            recordings_dir: Mutex::new("recordings".to_string()),
         })
     }
 
@@ -204,6 +216,10 @@ impl Mixer {
         self.output_sample_rate.load(Ordering::Relaxed) as f32
     }
 
+    pub fn set_recordings_dir(&self, dir: String) {
+        *self.recordings_dir.lock().unwrap() = dir;
+    }
+
     #[allow(clippy::too_many_arguments)]
     pub fn set_compressor(
         &self,
@@ -258,6 +274,7 @@ enum AudioCommand {
 pub struct EngineHandle {
     pub mixer: Arc<Mixer>,
     audio_tx: std::sync::mpsc::Sender<AudioCommand>,
+    pub recorder: RecorderHandle,
 }
 
 impl EngineHandle {
@@ -288,6 +305,25 @@ impl EngineHandle {
             .map_err(|_| "audio thread indisponivel".to_string())?;
         rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
     }
+
+    /// Gera o nome do arquivo (timestamp, secao 21 do doc) e inicia a
+    /// gravacao. Cria a pasta de gravacoes se ainda nao existir.
+    pub async fn start_recording(&self) -> Result<String, String> {
+        let dir = self.mixer.recordings_dir.lock().unwrap().clone();
+        std::fs::create_dir_all(&dir).map_err(|e| format!("nao foi possivel criar a pasta de gravacoes: {e}"))?;
+
+        // Nome no formato da secao 21 do doc de requisitos.
+        let filename = format!("{}.wav", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+        let path = std::path::Path::new(&dir).join(filename);
+        let path_str = path.to_string_lossy().to_string();
+
+        self.recorder.start(path_str.clone()).await?;
+        Ok(path_str)
+    }
+
+    pub async fn stop_recording(&self) -> Result<(), String> {
+        self.recorder.stop().await.map(|_| ())
+    }
 }
 
 /// Inicializa o motor: sobe a thread de audio dedicada (que abre a saida
@@ -305,7 +341,9 @@ pub async fn spawn_engine() -> Arc<EngineHandle> {
 
     let _ = ready_rx.await;
 
-    Arc::new(EngineHandle { mixer, audio_tx })
+    let recorder = recording::spawn_recorder(Arc::clone(&mixer), mixer.output_sample_rate() as u32);
+
+    Arc::new(EngineHandle { mixer, audio_tx, recorder })
 }
 
 fn audio_thread_main(
@@ -378,6 +416,13 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
     let (mut rta_producer, rta_consumer) = rta_ring.split();
     *mixer.rta_consumer.lock().unwrap() = Some(rta_consumer);
 
+    // Ring buffer com o sinal do Master (mono, pos-limiter) para o gravador
+    // (ver recording.rs). Sempre alimentado; a thread do gravador decide
+    // se escreve em disco ou descarta, dependendo se ha gravacao ativa.
+    let rec_ring = HeapRb::<f32>::new((sample_rate as usize) * 2);
+    let (mut rec_producer, rec_consumer) = rec_ring.split();
+    *mixer.recording_consumer.lock().unwrap() = Some(rec_consumer);
+
     let stream = device
         .build_output_stream(
             &stream_config,
@@ -414,6 +459,7 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
                         sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
                         local_peak = local_peak.max(sum.abs());
                         let _ = rta_producer.try_push(sum);
+                        let _ = rec_producer.try_push(sum);
                         for s in frame.iter_mut() {
                             *s = sum;
                         }

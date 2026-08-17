@@ -77,11 +77,19 @@ export type EngineEvent =
   | { type: "channels"; channels: EngineChannelSummary[] }
   | { type: "channelCreated"; channel: EngineChannelSummary }
   | { type: "channelRemoved"; channelId: string }
-  | { type: "meters"; channels: { id: string; peak: number }[]; masterPeak: number }
+  | {
+      type: "meters";
+      channels: { id: string; peak: number }[];
+      masterPeak: number;
+      recordingActive: boolean;
+      recordingElapsedSeconds: number;
+    }
   | { type: "outputDeviceChanged"; deviceName: string }
   | { type: "status"; outputDeviceName: string }
   | ({ type: "fxParams" } & FxSnapshot)
   | { type: "rta"; bands: number[] }
+  | { type: "recordingStarted"; path: string }
+  | { type: "recordingStopped" }
   | { type: "error"; message: string };
 
 export interface PersistedChannelConfig {

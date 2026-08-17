@@ -75,6 +75,9 @@ interface MixerState {
   fxEditorOpen: boolean;
   fx: FxSnapshot;
   rtaBands: number[];
+  recordingActive: boolean;
+  recordingElapsedSeconds: number;
+  lastRecordingPath: string | null;
   /** Canais salvos cujo dispositivo nao foi encontrado ao restaurar a sessao (secao 41 do doc). */
   offlineChannels: PersistedChannelConfig[];
   /** deviceId -> fila de configs salvas aguardando o evento channelCreated correspondente. */
@@ -126,6 +129,8 @@ interface MixerState {
   setReverb: (patch: { roomSize?: number; damping?: number }) => void;
   setDelay: (patch: { timeMs?: number; feedback?: number; highCutHz?: number }) => void;
   setChorus: (patch: { rateHz?: number; depthMs?: number }) => void;
+  startRecording: () => void;
+  stopRecording: () => void;
 }
 
 export const useMixerStore = create<MixerState>((set, get) => ({
@@ -142,6 +147,9 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   fxEditorOpen: false,
   fx: DEFAULT_FX,
   rtaBands: [],
+  recordingActive: false,
+  recordingElapsedSeconds: 0,
+  lastRecordingPath: null,
   offlineChannels: [],
   pendingRestorations: {},
   hasRestoredSession: false,
@@ -259,7 +267,12 @@ export const useMixerStore = create<MixerState>((set, get) => ({
       case "meters": {
         const peaks: Record<string, number> = {};
         for (const m of event.channels) peaks[m.id] = m.peak;
-        set({ peaks, masterPeak: event.masterPeak });
+        set({
+          peaks,
+          masterPeak: event.masterPeak,
+          recordingActive: event.recordingActive,
+          recordingElapsedSeconds: event.recordingElapsedSeconds,
+        });
         break;
       }
       case "outputDeviceChanged":
@@ -283,6 +296,12 @@ export const useMixerStore = create<MixerState>((set, get) => ({
         break;
       case "rta":
         set({ rtaBands: event.bands });
+        break;
+      case "recordingStarted":
+        set({ recordingActive: true, lastRecordingPath: event.path });
+        break;
+      case "recordingStopped":
+        set({ recordingActive: false });
         break;
       case "error":
         set({ lastError: event.message });
@@ -311,4 +330,6 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   setReverb: (patch) => send({ type: "setReverb", ...patch }),
   setDelay: (patch) => send({ type: "setDelay", ...patch }),
   setChorus: (patch) => send({ type: "setChorus", ...patch }),
+  startRecording: () => send({ type: "startRecording" }),
+  stopRecording: () => send({ type: "stopRecording" }),
 }));
