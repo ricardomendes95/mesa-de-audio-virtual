@@ -1,0 +1,29 @@
+"use client";
+
+import { useMixerStore } from "../store/mixerStore";
+
+function peakToPercent(peak: number): number {
+  if (peak <= 0.0001) return 0;
+  const db = 20 * Math.log10(peak);
+  const clamped = Math.max(-60, Math.min(0, db));
+  return ((clamped + 60) / 60) * 100;
+}
+
+export function MasterStrip() {
+  const masterPeak = useMixerStore((s) => s.masterPeak);
+  const outputDeviceName = useMixerStore((s) => s.outputDeviceName);
+
+  return (
+    <div className="channel-strip master">
+      <div className="gain-readout">MASTER</div>
+      <div className="strip-body">
+        <div className="vu-meter" style={{ width: 16 }}>
+          <div className="vu-meter-fill" style={{ height: `${peakToPercent(masterPeak)}%` }} />
+        </div>
+      </div>
+      <div className="channel-name" title={outputDeviceName}>
+        {outputDeviceName || "sem saida"}
+      </div>
+    </div>
+  );
+}

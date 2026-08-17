@@ -1,0 +1,126 @@
+import { app, BrowserWindow, ipcMain } from "electron";
+import { ChildProcess, spawn } from "node:child_process";
+import path from "node:path";
+import fs from "node:fs";
+import WebSocket from "ws";
+
+const IPC_URL = "ws://127.0.0.1:47812";
+const IS_DEV = !app.isPackaged;
+
+let mainWindow: BrowserWindow | null = null;
+let engineProcess: ChildProcess | null = null;
+let ws: WebSocket | null = null;
+let reconnectTimer: NodeJS.Timeout | null = null;
+
+/**
+ * Localiza o binario do Audio Engine (crate Rust) relativo ao repo.
+ * Em dev, o repo fica 3 niveis acima de apps/desktop/electron/dist/main.js.
+ */
+function resolveEnginePath(): string | null {
+  const candidates = [
+    path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "debug", "audio-engine.exe"),
+    path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "release", "audio-engine.exe"),
+  ];
+  return candidates.find((p) => fs.existsSync(p)) ?? null;
+}
+
+function startEngineProcess() {
+  const enginePath = resolveEnginePath();
+  if (!enginePath) {
+    console.warn(
+      "[main] Binario do audio-engine nao encontrado. Rode `cargo build` em audio-engine/ " +
+        "ou inicie o processo manualmente antes de abrir o app."
+    );
+    return;
+  }
+  console.log("[main] Iniciando Audio Engine:", enginePath);
+  engineProcess = spawn(enginePath, [], { stdio: "inherit" });
+  engineProcess.on("exit", (code) => {
+    console.log("[main] Audio Engine encerrou com codigo", code);
+    engineProcess = null;
+  });
+}
+
+function connectToEngine() {
+  ws = new WebSocket(IPC_URL);
+
+  ws.on("open", () => {
+    console.log("[main] Conectado ao Audio Engine via IPC.");
+    mainWindow?.webContents.send("engine:connection", { connected: true });
+  });
+
+  ws.on("message", (data) => {
+    try {
+      const parsed = JSON.parse(data.toString());
+      mainWindow?.webContents.send("engine:event", parsed);
+    } catch (e) {
+      console.error("[main] Mensagem IPC invalida:", e);
+    }
+  });
+
+  ws.on("close", () => {
+    mainWindow?.webContents.send("engine:connection", { connected: false });
+    scheduleReconnect();
+  });
+
+  ws.on("error", () => {
+    // 'close' tambem dispara apos 'error'; a reconexao e agendada la.
+  });
+}
+
+function scheduleReconnect() {
+  if (reconnectTimer) return;
+  reconnectTimer = setTimeout(() => {
+    reconnectTimer = null;
+    connectToEngine();
+  }, 1000);
+}
+
+ipcMain.handle("engine:send", (_event, message: unknown) => {
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify(message));
+    return { ok: true };
+  }
+  return { ok: false, error: "IPC desconectado do Audio Engine" };
+});
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1600,
+    height: 720,
+    backgroundColor: "#111318",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+    },
+  });
+
+  if (IS_DEV) {
+    mainWindow.loadURL("http://localhost:3000");
+  } else {
+    mainWindow.loadFile(path.join(__dirname, "..", "..", "renderer", "out", "index.html"));
+  }
+}
+
+app.whenReady().then(() => {
+  startEngineProcess();
+  connectToEngine();
+  createWindow();
+
+  app.on("activate", () => {
+    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+  });
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") app.quit();
+});
+
+app.on("before-quit", () => {
+  if (reconnectTimer) clearTimeout(reconnectTimer);
+  ws?.close();
+  if (engineProcess && !engineProcess.killed) {
+    engineProcess.kill();
+  }
+});

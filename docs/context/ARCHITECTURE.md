@@ -50,7 +50,11 @@ Estado em memória (Zustand, no renderer) reflete mudanças imediatas da UI; o A
 
 ## IPC Rust ↔ Electron
 
-Status: **a definir na Etapa 2** (protocolo candidato: WebSocket local em loopback, mensagens JSON). Ver `DECISIONS.md` quando fechado. Escopo do IPC: comandos (listDevices, setGain, setMute, setEq, ...) e telemetria (meters, RTA, status de dispositivo) — nunca o stream de áudio em si.
+Fechado na Etapa 2: WebSocket local em `ws://127.0.0.1:47812`, mensagens JSON tageadas por `type` (camelCase). Não é request/response estrito — eventos de telemetria (`meters`, a cada 100ms) podem chegar intercalados; o cliente correlaciona por `type`. Lista completa de comandos/eventos em `DECISIONS.md` (entrada 2026-08-17 "Protocolo IPC fechado"). Escopo: comandos e telemetria — nunca o stream de áudio em si.
+
+No lado Rust, como `cpal::Stream` não é `Send` no Windows, o motor usa duas camadas: um `Mixer` (Send+Sync, sem Streams) acessível direto pelo IPC assíncrono, e uma thread dedicada não-async dona de todos os `cpal::Device`/`Stream`, comandada via `std::sync::mpsc` + `tokio::sync::oneshot`. Detalhes e o motivo em `DECISIONS.md` (entrada "Arquitetura de threads do Audio Engine").
+
+No lado Electron, `main.ts` sobe o `audio-engine.exe` como child process, conecta nele via `ws` (biblioteca npm), e faz a ponte para o renderer com `ipcMain.handle`/`contextBridge` (preload) — o renderer nunca acessa Node ou o WebSocket diretamente (`contextIsolation: true`, `nodeIntegration: false`).
 
 ## Referência visual da UI
 
@@ -61,13 +65,17 @@ O layout da interface (visão geral de canais, tela de canal focado com abas EQ/
 ```text
 mesa-audio-virtual/
 ├── docs/{requisitos,context}/
-├── apps/desktop/{electron,renderer}/
-├── audio-engine/                 crate Rust — processo separado (não é pacote pnpm)
-│   └── src/{device,engine,mixer,dsp,effects,analyzer,recording,ipc}/
-├── packages/{shared-types,ui}/
+├── apps/desktop/
+│   ├── electron/        pacote pnpm "@mesa/electron" — main.ts, preload.ts (compilados via tsc)
+│   └── renderer/        pacote pnpm "@mesa/renderer" — Next.js (app router) + Zustand
+├── audio-engine/         crate Rust — processo separado (não é pacote pnpm)
+│   └── src/{device.rs, engine.rs, ipc.rs, main.rs}
+├── packages/{shared-types,ui}/     ainda não criados (reservados para quando houver tipos/UI a compartilhar entre apps)
 ├── pnpm-workspace.yaml
 └── package.json
 ```
+
+Nota: a estrutura de `audio-engine/src/` planejada na seção 29 do doc de requisitos (submódulos `device/`, `engine/`, `mixer/`, `dsp/`, `effects/`, `analyzer/`, `recording/`, `ipc/`) foi simplificada para arquivos únicos (`device.rs`, `engine.rs`, `ipc.rs`) enquanto o escopo de cada um é pequeno; a divisão em submódulos com pastas deve voltar a partir da Etapa 4 (quando `engine.rs` ganhar DSP/mixer/effects/analyzer) para não virar um arquivo gigante.
 
 ## Stack
 

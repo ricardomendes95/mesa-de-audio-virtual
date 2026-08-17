@@ -1,0 +1,223 @@
+//! IPC entre o Audio Engine (Rust) e o Electron: WebSocket local em loopback,
+//! mensagens JSON. Nunca transporta audio bruto -- apenas comandos, estado e
+//! telemetria (meters). Ver docs/context/ARCHITECTURE.md e DECISIONS.md.
+
+use crate::device;
+use crate::engine::EngineHandle;
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use std::time::Duration;
+use tokio::net::TcpListener;
+use tokio::sync::broadcast;
+use tokio_tungstenite::tungstenite::Message;
+
+pub const IPC_HOST: &str = "127.0.0.1";
+pub const IPC_PORT: u16 = 47812;
+
+#[derive(Deserialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum ClientCommand {
+    ListInputDevices,
+    ListOutputDevices,
+    ListChannels,
+    GetStatus,
+    CreateChannel {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+        name: Option<String>,
+    },
+    RemoveChannel {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+    },
+    SetGain {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        db: f32,
+    },
+    SetMute {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+        muted: bool,
+    },
+    SetOutputDevice {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum ServerEvent {
+    InputDevices {
+        devices: Vec<device::DeviceInfo>,
+    },
+    OutputDevices {
+        devices: Vec<device::DeviceInfo>,
+    },
+    Channels {
+        channels: Vec<crate::engine::ChannelSummary>,
+    },
+    ChannelCreated {
+        channel: crate::engine::ChannelSummary,
+    },
+    ChannelRemoved {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+    },
+    Meters {
+        channels: Vec<crate::engine::ChannelMeter>,
+        #[serde(rename = "masterPeak")]
+        master_peak: f32,
+    },
+    OutputDeviceChanged {
+        #[serde(rename = "deviceName")]
+        device_name: String,
+    },
+    Status {
+        #[serde(rename = "outputDeviceName")]
+        output_device_name: String,
+    },
+    Error {
+        message: String,
+    },
+}
+
+async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> ServerEvent {
+    match cmd {
+        ClientCommand::ListInputDevices => ServerEvent::InputDevices {
+            devices: device::list_input_devices(),
+        },
+        ClientCommand::ListOutputDevices => ServerEvent::OutputDevices {
+            devices: device::list_output_devices(),
+        },
+        ClientCommand::ListChannels => ServerEvent::Channels {
+            channels: engine.mixer.list_channels(),
+        },
+        ClientCommand::GetStatus => ServerEvent::Status {
+            output_device_name: engine.mixer.output_device_name.lock().unwrap().clone(),
+        },
+        ClientCommand::CreateChannel { device_id, name } => {
+            match engine.create_channel(device_id, name).await {
+                Ok(channel) => ServerEvent::ChannelCreated { channel },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::RemoveChannel { channel_id } => {
+            match engine.remove_channel(channel_id.clone()).await {
+                Ok(()) => ServerEvent::ChannelRemoved { channel_id },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetGain { channel_id, db } => match engine.mixer.set_gain(&channel_id, db) {
+            Ok(()) => ServerEvent::Channels {
+                channels: engine.mixer.list_channels(),
+            },
+            Err(message) => ServerEvent::Error { message },
+        },
+        ClientCommand::SetMute { channel_id, muted } => {
+            match engine.mixer.set_mute(&channel_id, muted) {
+                Ok(()) => ServerEvent::Channels {
+                    channels: engine.mixer.list_channels(),
+                },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetOutputDevice { device_id } => {
+            match engine.set_output_device(device_id).await {
+                Ok(()) => ServerEvent::OutputDeviceChanged {
+                    device_name: engine.mixer.output_device_name.lock().unwrap().clone(),
+                },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+    }
+}
+
+async fn handle_connection(
+    stream: tokio::net::TcpStream,
+    engine: Arc<EngineHandle>,
+    mut meter_rx: broadcast::Receiver<String>,
+) {
+    let ws_stream = match tokio_tungstenite::accept_async(stream).await {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Falha no handshake WebSocket: {e}");
+            return;
+        }
+    };
+    let (mut sink, mut stream) = ws_stream.split();
+
+    loop {
+        tokio::select! {
+            incoming = stream.next() => {
+                let Some(Ok(msg)) = incoming else { break; };
+                if let Message::Text(text) = msg {
+                    let event = match serde_json::from_str::<ClientCommand>(&text) {
+                        Ok(cmd) => handle_command(&engine, cmd).await,
+                        Err(e) => ServerEvent::Error { message: format!("comando invalido: {e}") },
+                    };
+                    if let Ok(json) = serde_json::to_string(&event) {
+                        if sink.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            meters = meter_rx.recv() => {
+                match meters {
+                    Ok(json) => {
+                        if sink.send(Message::Text(json.into())).await.is_err() {
+                            break;
+                        }
+                    }
+                    Err(_) => continue,
+                }
+            }
+        }
+    }
+}
+
+pub async fn run_server(engine: Arc<EngineHandle>, meter_tx: broadcast::Sender<String>) {
+    let addr = format!("{IPC_HOST}:{IPC_PORT}");
+    let listener = match TcpListener::bind(&addr).await {
+        Ok(l) => l,
+        Err(e) => {
+            eprintln!("Nao foi possivel abrir o IPC em {addr}: {e}");
+            return;
+        }
+    };
+    println!("IPC do Audio Engine escutando em ws://{addr}");
+
+    loop {
+        let (stream, _) = match listener.accept().await {
+            Ok(pair) => pair,
+            Err(e) => {
+                eprintln!("Erro ao aceitar conexao IPC: {e}");
+                continue;
+            }
+        };
+        let engine = Arc::clone(&engine);
+        let meter_rx = meter_tx.subscribe();
+        tokio::spawn(handle_connection(stream, engine, meter_rx));
+    }
+}
+
+pub async fn run_meter_broadcast(engine: Arc<EngineHandle>, meter_tx: broadcast::Sender<String>) {
+    let mut interval = tokio::time::interval(Duration::from_millis(100));
+    loop {
+        interval.tick().await;
+        if meter_tx.receiver_count() == 0 {
+            continue;
+        }
+        let snapshot = engine.mixer.drain_meters();
+        let event = ServerEvent::Meters {
+            channels: snapshot.channels,
+            master_peak: snapshot.master_peak,
+        };
+        if let Ok(json) = serde_json::to_string(&event) {
+            let _ = meter_tx.send(json);
+        }
+    }
+}

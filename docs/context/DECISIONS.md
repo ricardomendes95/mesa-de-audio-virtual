@@ -84,11 +84,25 @@ Transporte de mídia (prev/play/stop/next/record) com timer, duas colunas (`PLAY
 - A barra lateral de "bancos" (Inputs/FX Returns/Sub Groups/Aux Masters) é essencialmente um seletor de contexto da grade principal — equivalente no nosso app a abas/filtros acima da mesa.
 - Scenes = "Shows" (configuração completa) e Snapshots (estado rápido) devem ter telas de gerenciamento separadas mas próximas, com Load/Save/Rename/Delete/Import/Export — nosso RF-18/22/23 pode reaproveisar esse layout de duas listas lado a lado.
 
+## 2026-08-17 — Protocolo IPC Rust ↔ Electron fechado: WebSocket local + JSON
+
+**Decisão**: IPC implementado em `audio-engine/src/ipc.rs` como servidor WebSocket em `ws://127.0.0.1:47812` (crate `tokio-tungstenite`). Mensagens JSON com campo discriminador `"type"` (camelCase), tanto para comandos do cliente quanto eventos do servidor. Não é estritamente request/response: eventos de telemetria (`meters`, emitido a cada 100ms enquanto houver clientes conectados) podem chegar intercalados entre o envio de um comando e sua resposta — o cliente deve correlacionar por `type`, nunca assumir ordem estrita.
+Comandos suportados: `listInputDevices`, `listOutputDevices`, `listChannels`, `getStatus`, `createChannel{deviceId,name?}`, `removeChannel{channelId}`, `setGain{channelId,db}`, `setMute{channelId,muted}`, `setOutputDevice{deviceId}`.
+Eventos: `inputDevices`, `outputDevices`, `channels`, `channelCreated`, `channelRemoved`, `meters{channels,masterPeak}`, `outputDeviceChanged`, `status{outputDeviceName}`, `error{message}`.
+**Motivo**: simples de implementar em ambos os lados, human-readable para debug, latência de ~ms irrelevante já que só carrega comandos/telemetria (nunca áudio).
+
+## 2026-08-17 — Arquitetura de threads do Audio Engine: thread dedicada não-async para os streams
+
+**Decisão**: `cpal::Stream` **não é `Send`** no Windows (contém `NotSendSyncAcrossAllPlatforms`, streams WASAPI são afins a thread/COM). Isso impede guardar `Stream`s em qualquer struct compartilhada via `Arc` com o runtime `tokio` (o compilador rejeita `tokio::spawn` de qualquer future que capture esse `Arc`). Solução adotada em `audio-engine/src/engine.rs`:
+- `Mixer`: struct só com `Mutex`/`AtomicU32`/`AtomicBool`/`HeapCons<f32>` (tudo `Send+Sync`, sem `Stream`). É a única coisa que cruza para o mundo async (IPC); usada diretamente (sem round-trip) para `set_gain`, `set_mute`, `list_channels`, `drain_meters`.
+- Uma **thread dedicada não-async** (`audio_thread_main`, `std::thread`) é a única dona de todo `cpal::Device`/`cpal::Stream`. Ela processa um loop bloqueante sobre um `std::sync::mpsc::Receiver<AudioCommand>` e é a única a chamar `build_input_stream`/`build_output_stream`.
+- `EngineHandle` (Send+Sync) é o que o resto do programa (IPC assíncrono) segura: contém `Arc<Mixer>` + `std::sync::mpsc::Sender<AudioCommand>`. Operações que exigem abrir/fechar stream (`create_channel`, `remove_channel`, `set_output_device`) viram `async fn` que mandam o comando pela `mpsc` e aguardam a resposta via `tokio::sync::oneshot`.
+**Motivo**: única forma de conciliar streams thread-afins do Windows/COM com um servidor IPC assíncrono em tokio, sem lock-free shenanigans prematuros. Documentado aqui porque não é óbvio a partir do código sozinho — quem tentar "simplificar" guardando o `Stream` dentro do `Mixer` vai esbarrar no mesmo erro de compilação (`*mut () cannot be sent between threads safely`).
+
 ---
 
 ## Pendências a decidir (ainda em aberto)
 
-- Protocolo exato de IPC Rust ↔ Electron (candidato: WebSocket local em loopback, JSON). Decidir na Etapa 2.
 - Biblioteca de FFT para RTA. Decidir na Etapa 5.
 - Biblioteca de acesso a SQLite no lado Electron (candidata: `better-sqlite3`). Decidir na Etapa 6.
 - Formato/encoder de gravação além de WAV (MP3/FLAC). Decidir na Etapa 7.

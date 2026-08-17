@@ -1,0 +1,53 @@
+"use client";
+
+import { useEffect } from "react";
+import { useMixerStore } from "../store/mixerStore";
+import { ChannelStrip } from "../components/ChannelStrip";
+import { MasterStrip } from "../components/MasterStrip";
+import { SidePanel } from "../components/SidePanel";
+
+export default function MixerPage() {
+  const connected = useMixerStore((s) => s.connected);
+  const setConnected = useMixerStore((s) => s.setConnected);
+  const handleEvent = useMixerStore((s) => s.handleEvent);
+  const refreshAll = useMixerStore((s) => s.refreshAll);
+  const channelOrder = useMixerStore((s) => s.channelOrder);
+  const channels = useMixerStore((s) => s.channels);
+  const peaks = useMixerStore((s) => s.peaks);
+
+  useEffect(() => {
+    if (!window.audioEngine) {
+      console.warn("window.audioEngine indisponivel — rodando fora do Electron?");
+      return;
+    }
+    const offEvent = window.audioEngine.onEvent(handleEvent);
+    const offConn = window.audioEngine.onConnectionChange((isConnected) => {
+      setConnected(isConnected);
+      if (isConnected) refreshAll();
+    });
+    return () => {
+      offEvent();
+      offConn();
+    };
+  }, [handleEvent, setConnected, refreshAll]);
+
+  return (
+    <>
+      <div className="topbar">
+        <strong>Mesa de Audio Virtual</strong>
+        <span className={`status ${connected ? "connected" : "disconnected"}`}>
+          {connected ? "Audio Engine conectado" : "Audio Engine desconectado"}
+        </span>
+      </div>
+      <div className="layout">
+        <SidePanel />
+        <div className="mixer">
+          {channelOrder.map((id) => (
+            <ChannelStrip key={id} channel={channels[id]} peak={peaks[id] ?? 0} />
+          ))}
+          <MasterStrip />
+        </div>
+      </div>
+    </>
+  );
+}

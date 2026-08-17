@@ -2,3 +2,6 @@ packages:
   - "apps/*"
   - "apps/desktop/*"
   - "packages/*"
+allowBuilds:
+  electron: true
+  sharp: true
