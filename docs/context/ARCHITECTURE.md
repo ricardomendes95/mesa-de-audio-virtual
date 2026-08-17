@@ -2,6 +2,15 @@
 
 > Requisitos completos: `../requisitos/index.md`. Este documento descreve as decisões *de implementação* já fechadas.
 
+## Como rodar em dev
+
+```
+pnpm install          # uma vez (ou quando dependências mudarem)
+pnpm run dev           # na raiz do repo — sobe tudo junto
+```
+
+`pnpm run dev` builda o `audio-engine` (cargo), sobe o Next.js (`next dev`), compila o Electron em watch (`tsc --watch`) e abre a janela do app assim que o Next e o build do Electron estiverem prontos (via `concurrently` + `wait-on`, script raiz em `package.json`). Se o `better-sqlite3` parar de carregar no Electron após um `pnpm install` do zero (erro de `NODE_MODULE_VERSION`), rodar `pnpm run rebuild-native` dentro de `apps/desktop/electron` (ver `DECISIONS.md`).
+
 ## Visão geral
 
 ```text
