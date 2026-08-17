@@ -5,8 +5,7 @@ import { useMixerStore } from "../store/mixerStore";
 import { ChannelStrip } from "../components/ChannelStrip";
 import { MasterStrip } from "../components/MasterStrip";
 import { SidePanel } from "../components/SidePanel";
-import { ChannelEditPanel } from "../components/ChannelEditPanel";
-import { FxEditorPanel } from "../components/FxEditorPanel";
+import { EditView } from "../components/edit/EditView";
 import { RtaDisplay } from "../components/RtaDisplay";
 import { OfflineChannelsBanner } from "../components/OfflineChannelsBanner";
 import { RecordButton } from "../components/RecordButton";
@@ -21,8 +20,10 @@ export default function MixerPage() {
   const channelOrder = useMixerStore((s) => s.channelOrder);
   const channels = useMixerStore((s) => s.channels);
   const peaks = useMixerStore((s) => s.peaks);
-  const setFxEditorOpen = useMixerStore((s) => s.setFxEditorOpen);
   const setScenesPanelOpen = useMixerStore((s) => s.setScenesPanelOpen);
+  const viewMode = useMixerStore((s) => s.viewMode);
+  const setViewMode = useMixerStore((s) => s.setViewMode);
+  const selectedChannelId = useMixerStore((s) => s.selectedChannelId);
 
   useEffect(() => {
     if (!window.audioEngine) {
@@ -54,15 +55,25 @@ export default function MixerPage() {
   useEffect(() => setupAutoSave(), []);
 
   return (
-    <>
+    <div className="app-root">
       <div className="topbar">
-        <strong>Mesa de Audio Virtual</strong>
+        <div className="topbar-left">
+          <strong style={{ marginRight: 12 }}>Mesa de Audio Virtual</strong>
+          <button className={`mode-btn ${viewMode === "mixer" ? "active" : ""}`} onClick={() => setViewMode("mixer")}>
+            MIX/GAIN
+          </button>
+          <button
+            className={`mode-btn ${viewMode === "edit" ? "active" : ""}`}
+            disabled={!selectedChannelId}
+            onClick={() => setViewMode("edit")}
+            title={selectedChannelId ? "Editar EQ/DYN/FX do canal selecionado" : "Selecione um canal primeiro"}
+          >
+            EDIT
+          </button>
+        </div>
         <div className="topbar-right">
           <RtaDisplay />
           <RecordButton />
-          <button className="topbar-btn" onClick={() => setFxEditorOpen(true)}>
-            FX SENDS
-          </button>
           <button className="topbar-btn" onClick={() => setScenesPanelOpen(true)}>
             SCENES
           </button>
@@ -72,18 +83,22 @@ export default function MixerPage() {
         </div>
       </div>
       <OfflineChannelsBanner />
-      <div className="layout">
-        <SidePanel />
-        <div className="mixer">
-          {channelOrder.map((id) => (
-            <ChannelStrip key={id} channel={channels[id]} peak={peaks[id] ?? 0} />
-          ))}
-          <MasterStrip />
+      {viewMode === "mixer" ? (
+        <div className="layout">
+          <SidePanel />
+          <div className="mixer">
+            {channelOrder.map((id, i) => (
+              <ChannelStrip key={id} channel={channels[id]} peak={peaks[id] ?? 0} index={i} />
+            ))}
+            <MasterStrip />
+          </div>
         </div>
-      </div>
-      <ChannelEditPanel />
-      <FxEditorPanel />
+      ) : (
+        <div className="layout">
+          <EditView />
+        </div>
+      )}
       <ScenesPanel />
-    </>
+    </div>
   );
 }

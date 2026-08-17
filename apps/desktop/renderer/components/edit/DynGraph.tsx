@@ -1,0 +1,144 @@
+"use client";
+
+import { useRef, type PointerEvent as ReactPointerEvent } from "react";
+import type { EngineChannelSummary } from "../../global";
+import { useMixerStore } from "../../store/mixerStore";
+import { VertSlider } from "./EqGraph";
+
+const AXIS_MIN = -80;
+const AXIS_MAX = 0;
+
+function toPct(v: number) {
+  return ((Math.max(AXIS_MIN, Math.min(AXIS_MAX, v)) - AXIS_MIN) / (AXIS_MAX - AXIS_MIN)) * 100;
+}
+function fromPctX(xPct: number) {
+  const t = Math.max(0, Math.min(100, xPct)) / 100;
+  return AXIS_MIN + t * (AXIS_MAX - AXIS_MIN);
+}
+
+function transferCurve(threshold: number, ratio: number) {
+  const points: string[] = [];
+  for (let x = AXIS_MIN; x <= AXIS_MAX; x += 2) {
+    const y = x <= threshold ? x : threshold + (x - threshold) / Math.max(1, ratio);
+    points.push(`${toPct(x)},${100 - toPct(y)}`);
+  }
+  return `M${points.join(" L")}`;
+}
+
+export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
+  const setGate = useMixerStore((s) => s.setGate);
+  const setCompressor = useMixerStore((s) => s.setCompressor);
+  const plotRef = useRef<HTMLDivElement>(null);
+  const dragging = useRef<"threshold" | "gate" | null>(null);
+
+  const { gate, compressor } = channel.dsp;
+
+  function xFromEvent(e: { clientX: number }) {
+    const rect = plotRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    return fromPctX(((e.clientX - rect.left) / rect.width) * 100);
+  }
+
+  function startDrag(kind: "threshold" | "gate") {
+    return (e: ReactPointerEvent) => {
+      e.stopPropagation();
+      dragging.current = kind;
+      const move = (ev: PointerEvent) => {
+        const x = xFromEvent(ev);
+        if (x === null || dragging.current === null) return;
+        const rounded = Math.round(x);
+        if (dragging.current === "threshold") setCompressor(channel.id, { thresholdDb: Math.max(-60, rounded) });
+        else setGate(channel.id, { thresholdDb: rounded });
+      };
+      const up = () => {
+        dragging.current = null;
+        window.removeEventListener("pointermove", move);
+        window.removeEventListener("pointerup", up);
+      };
+      window.addEventListener("pointermove", move);
+      window.addEventListener("pointerup", up);
+    };
+  }
+
+  const curvePath = transferCurve(compressor.thresholdDb, compressor.ratio);
+
+  return (
+    <div className="eq-layout">
+      <div className="dyn-plot" ref={plotRef}>
+        <div className="dyn-gate-zone" style={{ width: `${toPct(gate.thresholdDb)}%`, opacity: gate.enabled ? 1 : 0.25 }} />
+        <div className="eq-hline zero" style={{ top: "0%" }} />
+        <svg className="eq-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
+          <line x1="0" y1="100" x2="100" y2="0" stroke="#3a3e48" strokeWidth="0.4" vectorEffect="non-scaling-stroke" />
+          <path
+            d={curvePath}
+            fill="none"
+            stroke={compressor.enabled ? "#6fd0ff" : "#555"}
+            strokeWidth="0.8"
+            vectorEffect="non-scaling-stroke"
+          />
+        </svg>
+
+        <div
+          className="eq-point gate-point"
+          style={{ left: `${toPct(gate.thresholdDb)}%`, top: "100%", opacity: gate.enabled ? 1 : 0.4 }}
+          onPointerDown={startDrag("gate")}
+        >
+          G
+        </div>
+        <div
+          className="eq-point threshold-point"
+          style={{
+            left: `${toPct(compressor.thresholdDb)}%`,
+            top: `${100 - toPct(compressor.thresholdDb)}%`,
+            opacity: compressor.enabled ? 1 : 0.4,
+          }}
+          onPointerDown={startDrag("threshold")}
+        >
+          T
+        </div>
+      </div>
+
+      <div className="eq-side">
+        <div className="eq-side-title">GATE</div>
+        <VertSlider label="THRESH" unit="dB" value={gate.thresholdDb} min={-80} max={0} onChange={(v) => setGate(channel.id, { thresholdDb: v })} />
+        <button className={`mute-btn ${gate.enabled ? "active" : ""}`} onClick={() => setGate(channel.id, { enabled: !gate.enabled })}>
+          {gate.enabled ? "ON" : "OFF"}
+        </button>
+
+        <div className="eq-side-title" style={{ marginTop: 16 }}>
+          COMPRESSOR
+        </div>
+        <VertSlider label="RATIO" unit=":1" value={compressor.ratio} min={1} max={20} step={0.5} onChange={(v) => setCompressor(channel.id, { ratio: v })} />
+        <VertSlider label="ATTACK" unit="ms" value={compressor.attackMs} min={0.1} max={200} step={0.5} onChange={(v) => setCompressor(channel.id, { attackMs: v })} />
+        <VertSlider label="RELEASE" unit="ms" value={compressor.releaseMs} min={5} max={2000} step={5} onChange={(v) => setCompressor(channel.id, { releaseMs: v })} />
+        <VertSlider label="GAIN" unit="dB" value={compressor.makeupDb} min={0} max={24} step={0.5} onChange={(v) => setCompressor(channel.id, { makeupDb: v })} />
+        <button
+          className={`mute-btn ${compressor.enabled ? "active" : ""}`}
+          onClick={() => setCompressor(channel.id, { enabled: !compressor.enabled })}
+        >
+          {compressor.enabled ? "ON" : "OFF"}
+        </button>
+      </div>
+
+      <div className="eq-footer dyn-footer">
+        <span className="dyn-footer-label">GATE AVANÇADO:</span>
+        <label className="edit-field-inline">
+          Attack
+          <input type="range" min={0.1} max={500} step={1} value={gate.attackMs} onChange={(e) => setGate(channel.id, { attackMs: Number(e.target.value) })} />
+        </label>
+        <label className="edit-field-inline">
+          Hold
+          <input type="range" min={0} max={2000} step={10} value={gate.holdMs} onChange={(e) => setGate(channel.id, { holdMs: Number(e.target.value) })} />
+        </label>
+        <label className="edit-field-inline">
+          Release
+          <input type="range" min={1} max={4000} step={10} value={gate.releaseMs} onChange={(e) => setGate(channel.id, { releaseMs: Number(e.target.value) })} />
+        </label>
+        <label className="edit-field-inline">
+          Range
+          <input type="range" min={-96} max={0} step={1} value={gate.rangeDb} onChange={(e) => setGate(channel.id, { rangeDb: Number(e.target.value) })} />
+        </label>
+      </div>
+    </div>
+  );
+}

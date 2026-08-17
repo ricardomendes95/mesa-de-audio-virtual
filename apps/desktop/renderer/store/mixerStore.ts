@@ -76,8 +76,9 @@ interface MixerState {
   masterPeak: number;
   outputDeviceName: string;
   lastError: string | null;
-  editingChannelId: string | null;
-  fxEditorOpen: boolean;
+  selectedChannelId: string | null;
+  viewMode: "mixer" | "edit";
+  editTab: "eq" | "dyn" | "fx";
   fx: FxSnapshot;
   rtaBands: number[];
   recordingActive: boolean;
@@ -94,8 +95,10 @@ interface MixerState {
 
   setConnected: (connected: boolean) => void;
   handleEvent: (event: EngineEvent) => void;
-  setEditingChannel: (channelId: string | null) => void;
-  setFxEditorOpen: (open: boolean) => void;
+  setSelectedChannel: (channelId: string | null) => void;
+  selectChannelForEdit: (channelId: string) => void;
+  setViewMode: (mode: "mixer" | "edit") => void;
+  setEditTab: (tab: "eq" | "dyn" | "fx") => void;
   setScenesPanelOpen: (open: boolean) => void;
   restoreSession: () => Promise<void>;
   retryOfflineChannel: (deviceId: string) => void;
@@ -167,8 +170,9 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   masterPeak: 0,
   outputDeviceName: "",
   lastError: null,
-  editingChannelId: null,
-  fxEditorOpen: false,
+  selectedChannelId: null,
+  viewMode: "mixer",
+  editTab: "eq",
   fx: DEFAULT_FX,
   rtaBands: [],
   recordingActive: false,
@@ -182,8 +186,10 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   scenesPanelOpen: false,
 
   setConnected: (connected) => set({ connected }),
-  setEditingChannel: (channelId) => set({ editingChannelId: channelId }),
-  setFxEditorOpen: (open) => set({ fxEditorOpen: open }),
+  setSelectedChannel: (channelId) => set({ selectedChannelId: channelId }),
+  selectChannelForEdit: (channelId) => set({ selectedChannelId: channelId, viewMode: "edit" }),
+  setViewMode: (mode) => set({ viewMode: mode }),
+  setEditTab: (tab) => set({ editTab: tab }),
   setScenesPanelOpen: (open) => set({ scenesPanelOpen: open }),
 
   currentSessionData: () => {
