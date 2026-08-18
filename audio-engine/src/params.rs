@@ -92,6 +92,19 @@ impl Default for CompressorParams {
     }
 }
 
+/// Supressao de ruido por IA (RNNoise via crate `nnnoiseless`) -- roda antes
+/// do resto do pipeline (gain/HPF/gate/EQ/compressor), sobre o sinal cru do
+/// microfone. Ver `engine.rs::create_channel` para o processamento real.
+pub struct DenoiseParams {
+    pub enabled: AtomicBool,
+}
+
+impl Default for DenoiseParams {
+    fn default() -> Self {
+        DenoiseParams { enabled: AtomicBool::new(false) }
+    }
+}
+
 /// Quanto do sinal pos-DSP do canal e enviado para cada bus de efeito
 /// (0.0 = 0%, 1.0 = 100%) -- seção 13 do doc de requisitos.
 pub struct SendsParams {
@@ -107,6 +120,7 @@ impl Default for SendsParams {
 }
 
 pub struct ChannelParams {
+    pub denoise: DenoiseParams,
     pub hpf: HpfParams,
     pub eq: [EqBandParams; 4],
     pub gate: GateParams,
@@ -119,6 +133,7 @@ impl Default for ChannelParams {
         // Frequencias default das 4 bandas espelham o exemplo da secao 8
         // (LOW, LOW MID, HIGH MID, HIGH).
         ChannelParams {
+            denoise: DenoiseParams::default(),
             hpf: HpfParams::default(),
             eq: [
                 EqBandParams::new(120.0),
@@ -281,7 +296,14 @@ pub struct CompressorSnapshot {
 
 #[derive(Serialize, Clone, Debug)]
 #[serde(rename_all = "camelCase")]
+pub struct DenoiseSnapshot {
+    pub enabled: bool,
+}
+
+#[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelDspSnapshot {
+    pub denoise: DenoiseSnapshot,
     pub hpf: HpfSnapshot,
     pub eq: [EqBandSnapshot; 4],
     pub gate: GateSnapshot,
@@ -292,6 +314,9 @@ pub struct ChannelDspSnapshot {
 impl ChannelParams {
     pub fn snapshot(&self) -> ChannelDspSnapshot {
         ChannelDspSnapshot {
+            denoise: DenoiseSnapshot {
+                enabled: self.denoise.enabled.load(Ordering::Relaxed),
+            },
             hpf: HpfSnapshot {
                 enabled: self.hpf.enabled.load(Ordering::Relaxed),
                 freq_hz: load_f32(&self.hpf.freq_hz),
@@ -339,6 +364,10 @@ impl ChannelParams {
         if let Some(v) = chorus {
             store_f32(&self.sends.chorus, v.clamp(0.0, 1.0));
         }
+    }
+
+    pub fn set_denoise(&self, enabled: bool) {
+        self.denoise.enabled.store(enabled, Ordering::Relaxed);
     }
 
     pub fn set_hpf(&self, enabled: Option<bool>, freq_hz: Option<f32>) {

@@ -38,6 +38,7 @@ export function ChannelStrip({
   const setGain = useMixerStore((s) => s.setGain);
   const setMute = useMixerStore((s) => s.setMute);
   const setSolo = useMixerStore((s) => s.setSolo);
+  const setDenoise = useMixerStore((s) => s.setDenoise);
   const removeChannel = useMixerStore((s) => s.removeChannel);
   const setSelectedChannel = useMixerStore((s) => s.setSelectedChannel);
   const selectChannelForEdit = useMixerStore((s) => s.selectChannelForEdit);
@@ -84,6 +85,16 @@ export function ChannelStrip({
           }}
         >
           SOLO
+        </button>
+        <button
+          className={`mute-btn ${channel.dsp.denoise.enabled ? "active" : ""}`}
+          title="Cancelamento de ruido por IA (RNNoise)"
+          onClick={(e) => {
+            e.stopPropagation();
+            setDenoise(channel.id, !channel.dsp.denoise.enabled);
+          }}
+        >
+          NR
         </button>
         <button
           className="remove-btn"

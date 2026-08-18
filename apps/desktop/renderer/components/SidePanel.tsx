@@ -1,12 +1,12 @@
 "use client";
 
+import { useState } from "react";
 import { useMixerStore } from "../store/mixerStore";
 
 /**
  * Deteccao heuristica de dispositivos de audio virtual (VB-CABLE e
- * similares) para sugerir/destacar candidatos ao usuario tanto no monitor
- * quanto na saida virtual dedicada (RF-16, Estrategia A do doc de
- * requisitos: driver virtual externo ja instalado).
+ * similares) para sugerir/destacar candidatos ao usuario no monitor e para
+ * saber se o driver da saida virtual ja esta instalado (RF-16).
  */
 function isVirtualDevice(name: string): boolean {
   const n = name.toLowerCase();
@@ -17,16 +17,44 @@ export function SidePanel() {
   const inputDevices = useMixerStore((s) => s.inputDevices);
   const outputDevices = useMixerStore((s) => s.outputDevices);
   const outputDeviceName = useMixerStore((s) => s.outputDeviceName);
+  const monitorEnabled = useMixerStore((s) => s.monitorEnabled);
   const createChannel = useMixerStore((s) => s.createChannel);
   const setOutputDevice = useMixerStore((s) => s.setOutputDevice);
-  const virtualOutputDeviceName = useMixerStore((s) => s.virtualOutputDeviceName);
+  const setMonitorEnabled = useMixerStore((s) => s.setMonitorEnabled);
   const virtualOutputEnabled = useMixerStore((s) => s.virtualOutputEnabled);
-  const setVirtualOutputDevice = useMixerStore((s) => s.setVirtualOutputDevice);
   const setVirtualOutputEnabled = useMixerStore((s) => s.setVirtualOutputEnabled);
+  const installVBCable = useMixerStore((s) => s.installVBCable);
+  const refreshAll = useMixerStore((s) => s.refreshAll);
+
+  const [installing, setInstalling] = useState(false);
+  const [installError, setInstallError] = useState<string | null>(null);
+
+  const vbCableDetected = outputDevices.some((d) => isVirtualDevice(d.name));
+
+  async function handleToggleVirtual() {
+    if (!virtualOutputEnabled && !vbCableDetected) {
+      setInstalling(true);
+      setInstallError(null);
+      const result = await installVBCable();
+      setInstalling(false);
+      if (!result.ok) {
+        setInstallError(result.error ?? "Falha desconhecida ao instalar o driver.");
+        return;
+      }
+      // O driver so fica disponivel apos reiniciar o computador (exigencia
+      // do proprio instalador WDM) -- avisamos e nao tentamos ligar ainda.
+      setInstallError(
+        "Driver instalado. Reinicie o computador para o Windows reconhecer o novo dispositivo e depois clique em ativar de novo."
+      );
+      refreshAll();
+      return;
+    }
+    setVirtualOutputEnabled(!virtualOutputEnabled);
+  }
 
   return (
     <div className="side-panel">
-      <h3>🎧 Ouvir saida (monitor)</h3>
+      <h3>🎧 Saida de audio (monitor)</h3>
       <select
         className="output-select"
         value={outputDeviceName}
@@ -43,35 +71,38 @@ export function SidePanel() {
           </option>
         ))}
       </select>
-
-      <h3>🎙️ Saida virtual (mic virtual)</h3>
-      <select
-        className="output-select"
-        value={virtualOutputDeviceName ?? ""}
-        onChange={(e) => setVirtualOutputDevice(e.target.value)}
+      <button
+        className={`mute-btn ${monitorEnabled ? "active" : ""}`}
+        style={{ width: "100%", marginTop: 4, marginBottom: 8 }}
+        onClick={() => setMonitorEnabled(!monitorEnabled)}
       >
-        <option value="" disabled>
-          Selecione...
-        </option>
-        {outputDevices.map((d) => (
-          <option key={d.id} value={d.id}>
-            {isVirtualDevice(d.name) ? "🔌 " : ""}
-            {d.name}
-          </option>
-        ))}
-      </select>
+        {monitorEnabled ? "MONITOR: ON" : "MONITOR: OFF"}
+      </button>
+
+      <h3>🎙️ Mic virtual</h3>
       <button
         className={`mute-btn ${virtualOutputEnabled ? "active" : ""}`}
         style={{ width: "100%", marginTop: 4, marginBottom: 4 }}
-        disabled={!virtualOutputDeviceName}
-        onClick={() => setVirtualOutputEnabled(!virtualOutputEnabled)}
+        disabled={installing}
+        onClick={handleToggleVirtual}
       >
-        {virtualOutputEnabled ? "SAIDA VIRTUAL: ON" : "SAIDA VIRTUAL: OFF"}
+        {installing
+          ? "INSTALANDO DRIVER..."
+          : virtualOutputEnabled
+            ? "MIC VIRTUAL: ON"
+            : vbCableDetected
+              ? "MIC VIRTUAL: OFF"
+              : "INSTALAR E ATIVAR"}
       </button>
+      {installError && (
+        <p style={{ fontSize: 11, color: installError.startsWith("Driver instalado") ? "#7de79c" : "#ff8080", marginTop: 0, marginBottom: 8 }}>
+          {installError}
+        </p>
+      )}
       <p style={{ fontSize: 11, color: "#7de79c", marginTop: 0, marginBottom: 8 }}>
-        Rota o Master para um dispositivo separado, ao mesmo tempo em que o monitor continua tocando. Em
-        OBS/Discord/Zoom/Teams, selecione a entrada correspondente como microfone. Se nenhum dispositivo do tipo
-        🔌 aparecer na lista, instale um driver de cabo de audio virtual (ex. VB-CABLE) manualmente.
+        Cria um microfone virtual com o Master do mixer, ao mesmo tempo em que o monitor continua tocando
+        normalmente (as duas saidas sao independentes). Em OBS/Discord/Zoom/Teams, selecione &quot;CABLE Output
+        (VB-Audio Virtual Cable)&quot; como microfone. Driver: VB-Audio VB-CABLE (vb-cable.com), doacao bem-vinda.
       </p>
 
       <h3>Entradas disponiveis</h3>

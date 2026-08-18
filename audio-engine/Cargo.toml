@@ -20,6 +20,7 @@ uuid = { version = "1", features = ["v4", "serde"] }
 rustfft = "6"
 hound = "3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+nnnoiseless = "0.5"
 
 [profile.release]
 opt-level = 3

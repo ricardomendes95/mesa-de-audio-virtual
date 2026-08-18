@@ -30,7 +30,8 @@ function send(message: unknown) {
 function applyRestoredParams(channelId: string, saved: PersistedChannelConfig) {
   send({ type: "setGain", channelId, db: saved.gainDb });
   send({ type: "setMute", channelId, muted: saved.muted });
-  const { hpf, eq, gate, compressor, sends } = saved.dsp;
+  const { denoise, hpf, eq, gate, compressor, sends } = saved.dsp;
+  send({ type: "setDenoise", channelId, enabled: denoise.enabled });
   send({ type: "setHpf", channelId, enabled: hpf.enabled, freqHz: hpf.freqHz });
   eq.forEach((band, i) => {
     send({
@@ -74,7 +75,9 @@ interface MixerState {
   channelOrder: string[];
   peaks: Record<string, number>;
   masterPeak: number;
+  masterGainDb: number;
   outputDeviceName: string;
+  monitorEnabled: boolean;
   virtualOutputDeviceName: string | null;
   virtualOutputEnabled: boolean;
   lastError: string | null;
@@ -123,11 +126,14 @@ interface MixerState {
   createChannel: (deviceId: string, name?: string) => void;
   removeChannel: (channelId: string) => void;
   setGain: (channelId: string, db: number) => void;
+  setMasterGain: (db: number) => void;
+  setDenoise: (channelId: string, enabled: boolean) => void;
   setMute: (channelId: string, muted: boolean) => void;
   setSolo: (channelId: string, solo: boolean) => void;
   setOutputDevice: (deviceId: string) => void;
-  setVirtualOutputDevice: (deviceId: string) => void;
+  setMonitorEnabled: (enabled: boolean) => void;
   setVirtualOutputEnabled: (enabled: boolean) => void;
+  installVBCable: () => Promise<{ ok: boolean; error?: string }>;
   setHpf: (channelId: string, patch: { enabled?: boolean; freqHz?: number }) => void;
   setEqBand: (
     channelId: string,
@@ -172,7 +178,9 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   channelOrder: [],
   peaks: {},
   masterPeak: 0,
+  masterGainDb: 0,
   outputDeviceName: "",
+  monitorEnabled: false,
   virtualOutputDeviceName: null,
   virtualOutputEnabled: false,
   lastError: null,
@@ -212,8 +220,9 @@ export const useMixerStore = create<MixerState>((set, get) => ({
           dsp: ch.dsp,
         })),
       outputDeviceId: state.outputDeviceName || null,
-      virtualOutputDeviceId: state.virtualOutputDeviceName,
+      monitorEnabled: state.monitorEnabled,
       virtualOutputEnabled: state.virtualOutputEnabled,
+      masterGainDb: state.masterGainDb,
       fx: state.fx,
     };
   },
@@ -253,11 +262,14 @@ export const useMixerStore = create<MixerState>((set, get) => ({
     if (data.outputDeviceId) {
       send({ type: "setOutputDevice", deviceId: data.outputDeviceId });
     }
-    if (data.virtualOutputDeviceId) {
-      send({ type: "setVirtualOutputDevice", deviceId: data.virtualOutputDeviceId });
-      if (data.virtualOutputEnabled) {
-        send({ type: "setVirtualOutputEnabled", enabled: true });
-      }
+    if (data.monitorEnabled === false) {
+      send({ type: "setMonitorEnabled", enabled: false });
+    }
+    if (data.virtualOutputEnabled) {
+      send({ type: "setVirtualOutputEnabled", enabled: true });
+    }
+    if (typeof data.masterGainDb === "number") {
+      send({ type: "setMasterGain", db: data.masterGainDb });
     }
     if (data.fx) {
       send({ type: "setReverb", roomSize: data.fx.reverbRoomSize, damping: data.fx.reverbDamping });
@@ -405,16 +417,21 @@ export const useMixerStore = create<MixerState>((set, get) => ({
         break;
       }
       case "outputDeviceChanged":
-        set({ outputDeviceName: event.deviceName });
+        set({ outputDeviceName: event.deviceName, monitorEnabled: event.monitorEnabled });
         break;
       case "virtualOutputChanged":
         set({ virtualOutputDeviceName: event.deviceName, virtualOutputEnabled: event.enabled });
         break;
+      case "masterGainChanged":
+        set({ masterGainDb: event.db });
+        break;
       case "status":
         set({
           outputDeviceName: event.outputDeviceName,
+          monitorEnabled: event.monitorEnabled,
           virtualOutputDeviceName: event.virtualOutputDeviceName,
           virtualOutputEnabled: event.virtualOutputEnabled,
+          masterGainDb: event.masterGainDb,
         });
         break;
       case "fxParams":
@@ -456,11 +473,18 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   createChannel: (deviceId, name) => send({ type: "createChannel", deviceId, name }),
   removeChannel: (channelId) => send({ type: "removeChannel", channelId }),
   setGain: (channelId, db) => send({ type: "setGain", channelId, db }),
+  setMasterGain: (db) => send({ type: "setMasterGain", db }),
+  setDenoise: (channelId, enabled) => send({ type: "setDenoise", channelId, enabled }),
   setMute: (channelId, muted) => send({ type: "setMute", channelId, muted }),
   setSolo: (channelId, solo) => send({ type: "setSolo", channelId, solo }),
   setOutputDevice: (deviceId) => send({ type: "setOutputDevice", deviceId }),
-  setVirtualOutputDevice: (deviceId) => send({ type: "setVirtualOutputDevice", deviceId }),
+  setMonitorEnabled: (enabled) => send({ type: "setMonitorEnabled", enabled }),
   setVirtualOutputEnabled: (enabled) => send({ type: "setVirtualOutputEnabled", enabled }),
+  installVBCable: async () => {
+    const result = await window.vbCable?.install();
+    if (!result) return { ok: false, error: "vbCable indisponivel" };
+    return result;
+  },
   setHpf: (channelId, patch) => send({ type: "setHpf", channelId, ...patch }),
   setEqBand: (channelId, band, patch) => send({ type: "setEqBand", channelId, band, ...patch }),
   setGate: (channelId, patch) => send({ type: "setGate", channelId, ...patch }),

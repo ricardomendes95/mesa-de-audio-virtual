@@ -26,6 +26,7 @@ use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
 use crate::device;
@@ -85,17 +86,23 @@ pub struct ChannelMeter {
 pub struct Mixer {
     channels: Mutex<HashMap<String, ChannelDsp>>,
     master_peak: AtomicU32,
+    master_gain_db: AtomicU32,
     output_sample_rate: AtomicU32,
+    /// Dispositivo de saida do monitor selecionado (pode estar
+    /// habilitado ou nao -- ver `monitor_enabled`).
     pub output_device_name: Mutex<String>,
-    /// Nome do dispositivo de saida virtual (ex: VB-CABLE) selecionado pelo
-    /// usuario, independente de estar habilitado no momento ou nao.
+    pub monitor_enabled: AtomicBool,
+    /// Ponta produtora do ring buffer do monitor -- alimentada pela thread
+    /// de mixagem (`master_mix_thread_main`) e consumida pelo stream do
+    /// dispositivo de monitor. `None` quando o monitor esta desabilitado.
+    monitor_producer: Mutex<Option<HeapProd<f32>>>,
+    /// Nome do dispositivo VB-CABLE detectado (preenchido quando a saida
+    /// virtual e habilitada) -- so informativo, nunca escolhido manualmente
+    /// pelo usuario (RF-16: cria um mic virtual, nao importa por onde sai).
     pub virtual_output_device_name: Mutex<Option<String>>,
     pub virtual_output_enabled: AtomicBool,
-    /// Ponta produtora do ring buffer da saida virtual -- alimentada pelo
-    /// callback do stream de monitor (sempre que a saida virtual esta
-    /// habilitada) e consumida pelo stream do dispositivo virtual. `None`
-    /// quando a saida virtual esta desabilitada (o callback do monitor
-    /// simplesmente pula o push nesse caso).
+    /// Ponta produtora do ring buffer da saida virtual -- mesma logica do
+    /// `monitor_producer`, so que para o dispositivo VB-CABLE.
     virtual_output_producer: Mutex<Option<HeapProd<f32>>>,
     pub fx: FxParams,
     /// Amostras do Master (mono, pos-limiter) para o RTA. Consumidas
@@ -117,8 +124,11 @@ impl Mixer {
         Arc::new(Mixer {
             channels: Mutex::new(HashMap::new()),
             master_peak: f32_atomic(0.0),
+            master_gain_db: f32_atomic(0.0),
             output_sample_rate: AtomicU32::new(48000),
             output_device_name: Mutex::new(String::new()),
+            monitor_enabled: AtomicBool::new(false),
+            monitor_producer: Mutex::new(None),
             virtual_output_device_name: Mutex::new(None),
             virtual_output_enabled: AtomicBool::new(false),
             virtual_output_producer: Mutex::new(None),
@@ -169,6 +179,13 @@ impl Mixer {
                 dsp: h.params.snapshot(),
             })
             .collect()
+    }
+
+    pub fn set_denoise(&self, channel_id: &str, enabled: bool) -> Result<(), String> {
+        let guard = self.channels.lock().unwrap();
+        let ch = guard.get(channel_id).ok_or("canal nao encontrado")?;
+        ch.params.set_denoise(enabled);
+        Ok(())
     }
 
     pub fn set_hpf(&self, channel_id: &str, enabled: Option<bool>, freq_hz: Option<f32>) -> Result<(), String> {
@@ -243,6 +260,19 @@ impl Mixer {
         self.output_sample_rate.load(Ordering::Relaxed) as f32
     }
 
+    /// Ganho do Master em dB, aplicado depois da soma dos canais/FX e antes
+    /// do limiter (assim o limiter continua protegendo contra clipping
+    /// mesmo com o Master "no vermelho"). Permite ate +12dB de boost, alem
+    /// dos 0dB "unity" originais -- pedido do usuario para poder aumentar
+    /// o volume geral quando os canais individuais nao bastam.
+    pub fn set_master_gain(&self, db: f32) {
+        store_f32(&self.master_gain_db, db.clamp(-96.0, 12.0));
+    }
+
+    pub fn master_gain_db(&self) -> f32 {
+        load_f32(&self.master_gain_db)
+    }
+
     pub fn set_recordings_dir(&self, dir: String) {
         *self.recordings_dir.lock().unwrap() = dir;
     }
@@ -295,8 +325,8 @@ enum AudioCommand {
         device_id: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
-    SetVirtualOutputDevice {
-        device_id: String,
+    SetMonitorEnabled {
+        enabled: bool,
         reply: oneshot::Sender<Result<(), String>>,
     },
     SetVirtualOutputEnabled {
@@ -341,10 +371,10 @@ impl EngineHandle {
         rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
     }
 
-    pub async fn set_virtual_output_device(&self, device_id: String) -> Result<(), String> {
+    pub async fn set_monitor_enabled(&self, enabled: bool) -> Result<(), String> {
         let (tx, rx) = oneshot::channel();
         self.audio_tx
-            .send(AudioCommand::SetVirtualOutputDevice { device_id, reply: tx })
+            .send(AudioCommand::SetMonitorEnabled { enabled, reply: tx })
             .map_err(|_| "audio thread indisponivel".to_string())?;
         rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
     }
@@ -392,6 +422,15 @@ pub async fn spawn_engine() -> Arc<EngineHandle> {
 
     let _ = ready_rx.await;
 
+    // Thread de mixagem: computa o Master (soma dos canais + FX + limiter)
+    // de forma continua, independente de o monitor ou a saida virtual
+    // estarem ligados -- ver `master_mix_thread_main` para o motivo.
+    let mixer_for_mix = Arc::clone(&mixer);
+    std::thread::Builder::new()
+        .name("master-mix".into())
+        .spawn(move || master_mix_thread_main(mixer_for_mix))
+        .expect("falha ao iniciar a thread de mixagem");
+
     let recorder = recording::spawn_recorder(Arc::clone(&mixer), mixer.output_sample_rate() as u32);
 
     Arc::new(EngineHandle { mixer, audio_tx, recorder })
@@ -403,14 +442,15 @@ fn audio_thread_main(
     ready_tx: oneshot::Sender<()>,
 ) {
     let mut streams: HashMap<String, cpal::Stream> = HashMap::new();
-
     let host = cpal::default_host();
+
     if let Some(device) = host.default_output_device() {
-        match build_output_stream(&device, Arc::clone(&mixer)) {
+        let name = device.name().unwrap_or_else(|_| "?".to_string());
+        match open_relay_stream(&device, &mixer.monitor_producer) {
             Ok(stream) => {
                 streams.insert("__output__".to_string(), stream);
-                *mixer.output_device_name.lock().unwrap() =
-                    device.name().unwrap_or_else(|_| "?".to_string());
+                *mixer.output_device_name.lock().unwrap() = name;
+                mixer.monitor_enabled.store(true, Ordering::Relaxed);
             }
             Err(e) => eprintln!("Falha ao abrir saida padrao: {e}"),
         }
@@ -435,30 +475,54 @@ fn audio_thread_main(
                 let result = (|| {
                     let device = device::find_output_device(&device_id)
                         .ok_or_else(|| "dispositivo de saida nao encontrado".to_string())?;
-                    let stream = build_output_stream(&device, Arc::clone(&mixer))?;
-                    streams.insert("__output__".to_string(), stream);
-                    *mixer.output_device_name.lock().unwrap() =
-                        device.name().unwrap_or_else(|_| "?".to_string());
+                    let name = device.name().unwrap_or_else(|_| "?".to_string());
+                    if mixer.monitor_enabled.load(Ordering::Relaxed) {
+                        let stream = open_relay_stream(&device, &mixer.monitor_producer)?;
+                        streams.insert("__output__".to_string(), stream);
+                    }
+                    *mixer.output_device_name.lock().unwrap() = name;
                     Ok(())
                 })();
                 let _ = reply.send(result);
             }
-            AudioCommand::SetVirtualOutputDevice { device_id, reply } => {
-                *mixer.virtual_output_device_name.lock().unwrap() = Some(device_id.clone());
-                let result = if mixer.virtual_output_enabled.load(Ordering::Relaxed) {
-                    open_virtual_output(&device_id, &mixer, &mut streams)
+            AudioCommand::SetMonitorEnabled { enabled, reply } => {
+                let result = if enabled {
+                    (|| {
+                        let name = mixer.output_device_name.lock().unwrap().clone();
+                        let device = if name.is_empty() {
+                            host.default_output_device()
+                        } else {
+                            device::find_output_device(&name).or_else(|| host.default_output_device())
+                        }
+                        .ok_or_else(|| "nenhum dispositivo de saida encontrado".to_string())?;
+                        let resolved_name = device.name().unwrap_or_else(|_| "?".to_string());
+                        let stream = open_relay_stream(&device, &mixer.monitor_producer)?;
+                        streams.insert("__output__".to_string(), stream);
+                        *mixer.output_device_name.lock().unwrap() = resolved_name;
+                        mixer.monitor_enabled.store(true, Ordering::Relaxed);
+                        Ok(())
+                    })()
                 } else {
+                    streams.remove("__output__");
+                    *mixer.monitor_producer.lock().unwrap() = None;
+                    mixer.monitor_enabled.store(false, Ordering::Relaxed);
                     Ok(())
                 };
                 let _ = reply.send(result);
             }
             AudioCommand::SetVirtualOutputEnabled { enabled, reply } => {
                 let result = if enabled {
-                    let device_id = mixer.virtual_output_device_name.lock().unwrap().clone();
-                    match device_id {
-                        Some(device_id) => open_virtual_output(&device_id, &mixer, &mut streams),
-                        None => Err("nenhum dispositivo de saida virtual selecionado".to_string()),
-                    }
+                    (|| {
+                        let device = device::find_vbcable_output_device().ok_or_else(|| {
+                            "VB-CABLE nao encontrado -- instale o driver de mic virtual".to_string()
+                        })?;
+                        let name = device.name().unwrap_or_else(|_| "?".to_string());
+                        let stream = open_relay_stream(&device, &mixer.virtual_output_producer)?;
+                        streams.insert("__virtual_output__".to_string(), stream);
+                        *mixer.virtual_output_device_name.lock().unwrap() = Some(name);
+                        mixer.virtual_output_enabled.store(true, Ordering::Relaxed);
+                        Ok(())
+                    })()
                 } else {
                     streams.remove("__virtual_output__");
                     *mixer.virtual_output_producer.lock().unwrap() = None;
@@ -471,36 +535,24 @@ fn audio_thread_main(
     }
 }
 
-/// (Re)abre o stream de saida virtual no dispositivo indicado, criando um
-/// novo par produtor/consumidor de ring buffer -- o produtor passa a ser
-/// alimentado pelo callback do stream de monitor (ver `build_output_stream`)
-/// e o consumidor e movido para dentro do novo `cpal::Stream`.
-fn open_virtual_output(
-    device_id: &str,
-    mixer: &Arc<Mixer>,
-    streams: &mut HashMap<String, cpal::Stream>,
-) -> Result<(), String> {
-    let device = device::find_output_device(device_id)
-        .ok_or_else(|| "dispositivo de saida virtual nao encontrado".to_string())?;
-    let ring = HeapRb::<f32>::new(8192);
-    let (producer, consumer) = ring.split();
-    let stream = build_virtual_output_stream(&device, consumer)?;
-    streams.insert("__virtual_output__".to_string(), stream);
-    *mixer.virtual_output_producer.lock().unwrap() = Some(producer);
-    mixer.virtual_output_enabled.store(true, Ordering::Relaxed);
-    Ok(())
-}
-
-/// Stream de saida virtual: apenas escoa o ring buffer alimentado pelo
-/// Master do stream de monitor (sem recalcular a mixagem) -- evita disputar
-/// os consumidores de entrada por canal, que sao single-consumer.
-fn build_virtual_output_stream(device: &cpal::Device, mut consumer: HeapCons<f32>) -> Result<cpal::Stream, String> {
+/// Abre um stream de saida "relay": so escoa o ring buffer alimentado pela
+/// thread de mixagem (`master_mix_thread_main`), sem recalcular a mixagem
+/// -- usado tanto pelo monitor quanto pela saida virtual, evitando abrir
+/// dois callbacks de `cpal` que disputariam os consumidores de entrada por
+/// canal (single-consumer).
+fn open_relay_stream(
+    device: &cpal::Device,
+    producer_slot: &Mutex<Option<HeapProd<f32>>>,
+) -> Result<cpal::Stream, String> {
     let config = device.default_output_config().map_err(|e| e.to_string())?;
     if config.sample_format() != SampleFormat::F32 {
         return Err(format!("Formato de saida nao suportado ainda: {:?}", config.sample_format()));
     }
     let stream_config: StreamConfig = config.config();
     let out_channels = stream_config.channels as usize;
+
+    let ring = HeapRb::<f32>::new(8192);
+    let (producer, mut consumer) = ring.split();
 
     let stream = device
         .build_output_stream(
@@ -513,111 +565,119 @@ fn build_virtual_output_stream(device: &cpal::Device, mut consumer: HeapCons<f32
                     }
                 }
             },
-            move |err| eprintln!("Erro no stream de saida virtual: {err}"),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
-
-    stream.play().map_err(|e| e.to_string())?;
-    Ok(stream)
-}
-
-fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal::Stream, String> {
-    let config = device.default_output_config().map_err(|e| e.to_string())?;
-    if config.sample_format() != SampleFormat::F32 {
-        return Err(format!("Formato de saida nao suportado ainda: {:?}", config.sample_format()));
-    }
-    let stream_config: StreamConfig = config.config();
-    let out_channels = stream_config.channels as usize;
-
-    let sample_rate = stream_config.sample_rate.0 as f32;
-    let mut limiter = dsp::Limiter::new();
-    let mut reverb = effects::Reverb::new(sample_rate);
-    let mut delay_fx = effects::Delay::new(sample_rate);
-    let mut chorus = effects::Chorus::new(sample_rate);
-    const MASTER_CEILING_DB: f32 = -0.3;
-
-    // Ring buffer com o sinal do Master (mono, pos-limiter) para o RTA.
-    let rta_ring = HeapRb::<f32>::new(8192);
-    let (mut rta_producer, rta_consumer) = rta_ring.split();
-    *mixer.rta_consumer.lock().unwrap() = Some(rta_consumer);
-
-    // Ring buffer com o sinal do Master (mono, pos-limiter) para o gravador
-    // (ver recording.rs). Sempre alimentado; a thread do gravador decide
-    // se escreve em disco ou descarta, dependendo se ha gravacao ativa.
-    let rec_ring = HeapRb::<f32>::new((sample_rate as usize) * 2);
-    let (mut rec_producer, rec_consumer) = rec_ring.split();
-    *mixer.recording_consumer.lock().unwrap() = Some(rec_consumer);
-
-    let stream = device
-        .build_output_stream(
-            &stream_config,
-            move |data: &mut [f32], _| {
-                let reverb_room = load_f32(&mixer.fx.reverb.room_size);
-                let reverb_damp = load_f32(&mixer.fx.reverb.damping);
-                let delay_time = load_f32(&mixer.fx.delay.time_ms);
-                let delay_fb = load_f32(&mixer.fx.delay.feedback);
-                let delay_hc = load_f32(&mixer.fx.delay.high_cut_hz);
-                let chorus_rate = load_f32(&mixer.fx.chorus.rate_hz);
-                let chorus_depth = load_f32(&mixer.fx.chorus.depth_ms);
-
-                let mut local_peak = 0.0f32;
-                if let Ok(mut guard) = mixer.channels.try_lock() {
-                    let any_solo = guard.values().any(|h| h.solo.load(Ordering::Relaxed));
-                    for frame in data.chunks_mut(out_channels) {
-                        let mut dry_sum = 0.0f32;
-                        let mut reverb_send = 0.0f32;
-                        let mut delay_send = 0.0f32;
-                        let mut chorus_send = 0.0f32;
-                        for handle in guard.values_mut() {
-                            let s = handle.consumer.try_pop().unwrap_or(0.0);
-                            // SOLO (secao 15 do doc): se qualquer canal esta
-                            // em solo, so canais em solo chegam ao Master.
-                            if any_solo && !handle.solo.load(Ordering::Relaxed) {
-                                continue;
-                            }
-                            dry_sum += s;
-                            let sends = &handle.params.sends;
-                            reverb_send += s * load_f32(&sends.reverb);
-                            delay_send += s * load_f32(&sends.delay);
-                            chorus_send += s * load_f32(&sends.chorus);
-                        }
-
-                        let wet = reverb.process(reverb_send, reverb_room, reverb_damp)
-                            + delay_fx.process(delay_send, sample_rate, delay_time, delay_fb, delay_hc)
-                            + chorus.process(chorus_send, sample_rate, chorus_rate, chorus_depth);
-
-                        let mut sum = dry_sum + wet;
-                        sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
-                        local_peak = local_peak.max(sum.abs());
-                        let _ = rta_producer.try_push(sum);
-                        let _ = rec_producer.try_push(sum);
-                        if let Ok(mut guard) = mixer.virtual_output_producer.try_lock() {
-                            if let Some(p) = guard.as_mut() {
-                                let _ = p.try_push(sum);
-                            }
-                        }
-                        for s in frame.iter_mut() {
-                            *s = sum;
-                        }
-                    }
-                } else {
-                    for s in data.iter_mut() {
-                        *s = 0.0;
-                    }
-                }
-                let prev = load_f32(&mixer.master_peak);
-                if local_peak > prev {
-                    store_f32(&mixer.master_peak, local_peak);
-                }
-            },
             move |err| eprintln!("Erro no stream de saida: {err}"),
             None,
         )
         .map_err(|e| e.to_string())?;
 
     stream.play().map_err(|e| e.to_string())?;
+    *producer_slot.lock().unwrap() = Some(producer);
     Ok(stream)
+}
+
+/// Thread dedicada que computa o Master (soma dos canais + sends de FX +
+/// limiter) continuamente, independente de o monitor fisico ou a saida
+/// virtual estarem ligados -- pedido explicito do usuario: poder ativar e
+/// desativar cada saida (monitor / mic virtual) de forma independente, sem
+/// que uma dependa da outra estar tocando. Como nao ha mais um
+/// `cpal::Stream` fixo "dono" da mixagem, o ritmo vem de um clock de
+/// software (`Instant`, chunks de ~10ms) em vez do callback de hardware do
+/// dispositivo -- os ring buffers elasticos (8192 amostras em cada saida)
+/// absorvem o jitter do `sleep` do SO. RTA e gravacao continuam recebendo
+/// o sinal do Master sempre, mesmo com monitor e saida virtual desligados.
+fn master_mix_thread_main(mixer: Arc<Mixer>) {
+    let sample_rate = mixer.output_sample_rate();
+    let mut limiter = dsp::Limiter::new();
+    let mut reverb = effects::Reverb::new(sample_rate);
+    let mut delay_fx = effects::Delay::new(sample_rate);
+    let mut chorus = effects::Chorus::new(sample_rate);
+    const MASTER_CEILING_DB: f32 = -0.3;
+
+    let rta_ring = HeapRb::<f32>::new(8192);
+    let (mut rta_producer, rta_consumer) = rta_ring.split();
+    *mixer.rta_consumer.lock().unwrap() = Some(rta_consumer);
+
+    let rec_ring = HeapRb::<f32>::new((sample_rate as usize) * 2);
+    let (mut rec_producer, rec_consumer) = rec_ring.split();
+    *mixer.recording_consumer.lock().unwrap() = Some(rec_consumer);
+
+    const CHUNK: usize = 480; // ~10ms a 48kHz
+    let chunk_dur = Duration::from_secs_f64(CHUNK as f64 / sample_rate as f64);
+    let mut next_tick = Instant::now();
+
+    loop {
+        next_tick += chunk_dur;
+
+        let reverb_room = load_f32(&mixer.fx.reverb.room_size);
+        let reverb_damp = load_f32(&mixer.fx.reverb.damping);
+        let delay_time = load_f32(&mixer.fx.delay.time_ms);
+        let delay_fb = load_f32(&mixer.fx.delay.feedback);
+        let delay_hc = load_f32(&mixer.fx.delay.high_cut_hz);
+        let chorus_rate = load_f32(&mixer.fx.chorus.rate_hz);
+        let chorus_depth = load_f32(&mixer.fx.chorus.depth_ms);
+        let master_gain = 10f32.powf(mixer.master_gain_db() / 20.0);
+
+        let mut local_peak = 0.0f32;
+        if let Ok(mut guard) = mixer.channels.try_lock() {
+            let any_solo = guard.values().any(|h| h.solo.load(Ordering::Relaxed));
+            for _ in 0..CHUNK {
+                let mut dry_sum = 0.0f32;
+                let mut reverb_send = 0.0f32;
+                let mut delay_send = 0.0f32;
+                let mut chorus_send = 0.0f32;
+                for handle in guard.values_mut() {
+                    let s = handle.consumer.try_pop().unwrap_or(0.0);
+                    // SOLO (secao 15 do doc): se qualquer canal esta em
+                    // solo, so canais em solo chegam ao Master.
+                    if any_solo && !handle.solo.load(Ordering::Relaxed) {
+                        continue;
+                    }
+                    dry_sum += s;
+                    let sends = &handle.params.sends;
+                    reverb_send += s * load_f32(&sends.reverb);
+                    delay_send += s * load_f32(&sends.delay);
+                    chorus_send += s * load_f32(&sends.chorus);
+                }
+
+                let wet = reverb.process(reverb_send, reverb_room, reverb_damp)
+                    + delay_fx.process(delay_send, sample_rate, delay_time, delay_fb, delay_hc)
+                    + chorus.process(chorus_send, sample_rate, chorus_rate, chorus_depth);
+
+                let mut sum = (dry_sum + wet) * master_gain;
+                sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
+                local_peak = local_peak.max(sum.abs());
+                let _ = rta_producer.try_push(sum);
+                let _ = rec_producer.try_push(sum);
+                if let Ok(mut g) = mixer.monitor_producer.try_lock() {
+                    if let Some(p) = g.as_mut() {
+                        let _ = p.try_push(sum);
+                    }
+                }
+                if let Ok(mut g) = mixer.virtual_output_producer.try_lock() {
+                    if let Some(p) = g.as_mut() {
+                        let _ = p.try_push(sum);
+                    }
+                }
+            }
+        }
+        let prev = load_f32(&mixer.master_peak);
+        if local_peak > prev {
+            store_f32(&mixer.master_peak, local_peak);
+        }
+
+        let now = Instant::now();
+        if next_tick > now {
+            let remaining = next_tick - now;
+            if remaining > Duration::from_millis(1) {
+                std::thread::sleep(remaining - Duration::from_millis(1));
+            }
+            while Instant::now() < next_tick {
+                std::hint::spin_loop();
+            }
+        } else {
+            next_tick = now;
+        }
+    }
 }
 
 fn create_channel(
@@ -661,6 +721,17 @@ fn create_channel(
     let mut gate = dsp::Gate::new();
     let mut compressor = dsp::Compressor::new();
 
+    // Supressao de ruido (RNNoise via `nnnoiseless`): trabalha em frames
+    // fixos de `DenoiseState::FRAME_SIZE` amostras a 48kHz (mesma limitacao
+    // ja documentada de nao ter resample -- assume que o dispositivo tambem
+    // captura a 48kHz). Acumula amostras cruas (pre-gain) ate ter um frame
+    // completo, roda o modelo, e so entao libera o frame inteiro para o
+    // resto do pipeline -- adiciona no maximo ~20ms de latencia extra,
+    // so quando habilitado.
+    let mut denoiser = nnnoiseless::DenoiseState::new();
+    let mut denoise_in: Vec<f32> = Vec::with_capacity(nnnoiseless::DenoiseState::FRAME_SIZE);
+    let mut denoise_out = vec![0.0f32; nnnoiseless::DenoiseState::FRAME_SIZE];
+
     let stream = device
         .build_input_stream(
             &stream_config,
@@ -702,9 +773,10 @@ fn create_channel(
                 let comp_release = load_f32(&params_cb.compressor.release_ms);
                 let comp_makeup = load_f32(&params_cb.compressor.makeup_db);
 
+                let denoise_enabled = params_cb.denoise.enabled.load(Ordering::Relaxed);
+
                 let mut local_peak = 0.0f32;
-                for frame in data.chunks(in_channels) {
-                    let mono = frame.iter().sum::<f32>() / in_channels as f32;
+                let mut run_stage = |mono: f32, local_peak: &mut f32| {
                     let mut sample = mono * gain;
 
                     if hpf_enabled {
@@ -729,8 +801,28 @@ fn create_channel(
                     }
 
                     let processed = if is_muted { 0.0 } else { sample };
-                    local_peak = local_peak.max(processed.abs());
+                    *local_peak = local_peak.max(processed.abs());
                     let _ = producer.try_push(processed);
+                };
+
+                for frame in data.chunks(in_channels) {
+                    let mono = frame.iter().sum::<f32>() / in_channels as f32;
+
+                    if denoise_enabled {
+                        // nnnoiseless espera amostras PCM16 (escala -32768..32767),
+                        // mesmo passadas como f32.
+                        denoise_in.push(mono * 32768.0);
+                        if denoise_in.len() == nnnoiseless::DenoiseState::FRAME_SIZE {
+                            denoiser.process_frame(&mut denoise_out, &denoise_in);
+                            denoise_in.clear();
+                            for &s in denoise_out.iter() {
+                                run_stage((s / 32768.0).clamp(-1.0, 1.0), &mut local_peak);
+                            }
+                        }
+                    } else {
+                        denoise_in.clear();
+                        run_stage(mono, &mut local_peak);
+                    }
                 }
                 let prev = load_f32(&peak_cb);
                 if local_peak > prev {

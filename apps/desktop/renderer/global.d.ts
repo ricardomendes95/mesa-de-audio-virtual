@@ -44,7 +44,12 @@ export interface SendsSnapshot {
   chorus: number;
 }
 
+export interface DenoiseSnapshot {
+  enabled: boolean;
+}
+
 export interface ChannelDspSnapshot {
+  denoise: DenoiseSnapshot;
   hpf: HpfSnapshot;
   eq: [EqBandSnapshot, EqBandSnapshot, EqBandSnapshot, EqBandSnapshot];
   gate: GateSnapshot;
@@ -85,13 +90,16 @@ export type EngineEvent =
       recordingActive: boolean;
       recordingElapsedSeconds: number;
     }
-  | { type: "outputDeviceChanged"; deviceName: string }
+  | { type: "outputDeviceChanged"; deviceName: string; monitorEnabled: boolean }
   | { type: "virtualOutputChanged"; deviceName: string | null; enabled: boolean }
+  | { type: "masterGainChanged"; db: number }
   | {
       type: "status";
       outputDeviceName: string;
+      monitorEnabled: boolean;
       virtualOutputDeviceName: string | null;
       virtualOutputEnabled: boolean;
+      masterGainDb: number;
     }
   | ({ type: "fxParams" } & FxSnapshot)
   | { type: "rta"; bands: number[] }
@@ -111,8 +119,9 @@ export interface PersistedSession {
   version: number;
   channels: PersistedChannelConfig[];
   outputDeviceId: string | null;
-  virtualOutputDeviceId: string | null;
+  monitorEnabled: boolean;
   virtualOutputEnabled: boolean;
+  masterGainDb: number;
   fx: FxSnapshot;
 }
 
@@ -138,6 +147,10 @@ declare global {
       isConnected: () => Promise<{ connected: boolean }>;
       onEvent: (callback: (event: EngineEvent) => void) => () => void;
       onConnectionChange: (callback: (connected: boolean) => void) => () => void;
+    };
+    vbCable?: {
+      /** Roda o instalador do driver VB-CABLE empacotado com o app (pede elevacao via UAC). */
+      install: () => Promise<{ ok: boolean; error?: string; rebootRequired?: boolean }>;
     };
     mixerSession?: {
       save: (session: Omit<PersistedSession, "version">) => Promise<{ ok: boolean; error?: string }>;

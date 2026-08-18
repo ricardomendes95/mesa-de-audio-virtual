@@ -139,6 +139,14 @@ Projeto único: como não existe UI de gerenciamento de múltiplos projetos, `sc
 
 ---
 
+## 2026-08-18 — Ganho de Master, cancelamento de ruido por IA (RNNoise) e engine sem console proprio
+
+**Ganho de Master**: `Mixer::master_gain_db` (atomic, -96..+12dB), aplicado em `master_mix_thread_main` sobre `dry_sum + wet` antes do limiter -- assim o limiter continua protegendo contra clipping mesmo com o Master "no vermelho". Novo comando IPC `setMasterGain`, evento `masterGainChanged`, campo `masterGainDb` no `Status`. UI: fader vertical no `MasterStrip`, igual ao das channel-strips.
+
+**Cancelamento de ruido por IA**: usa `nnnoiseless` (porte 100% Rust do RNNoise da Xiph, sem dependencia C, MIT/BSD-3, modelo pre-treinado embutido no crate -- nao precisa baixar/empacotar nenhum arquivo de modelo). Rejeitado DeepFilterNet por exigir runtime de inferencia externo (ONNX/tract) e ter mais latencia por lookahead; RNNoise processa em frames fixos de `DenoiseState::FRAME_SIZE` (960 amostras a 48kHz) sem lookahead alem disso. Roda no inicio do pipeline por canal (`engine.rs::create_channel`), antes de gain/HPF/gate/EQ/compressor, sobre o sinal cru pos-downmix-mono. Como o processamento e por frame fixo e o callback de captura entrega blocos de tamanho variavel, o canal acumula amostras cruas ate ter um frame completo antes de liberar para o resto do pipeline -- isso adiciona ate ~20ms de latencia extra, mas so quando habilitado (o resto do pipeline continua amostra-a-amostra quando desabilitado). Herda a mesma limitacao ja documentada de "sem resample" (assume captura a 48kHz). Novo campo `denoise` em `ChannelParams`/`ChannelDspSnapshot`, comando IPC `setDenoise`. UI: botao "NR" no `ChannelStrip`, ao lado de MUTE/SOLO.
+
+**Engine sem janela de console propria**: `audio-engine.exe` e um binario de subsistema console do Windows; quando o Electron nao tem console proprio para herdar (app empacotado, aberto por duplo-clique), o Windows abria uma janela de terminal soo para ele. Corrigido em `main.ts::startEngineProcess` com `windowsHide: true` no `spawn`, trocando `stdio: "inherit"` por pipes (`stdout`/`stderr` encanados de volta pro `console.log` do Electron, prefixados `[audio-engine]`) -- preserva os logs em dev sem depender de um console herdado.
+
 ## Pendências a decidir (ainda em aberto)
 
 - Nenhuma pendência tecnica em aberto no momento — todas as levantadas ate a Etapa 7 foram decididas (ver entradas acima). Novas pendencias surgem conforme a Etapa 8 avança.

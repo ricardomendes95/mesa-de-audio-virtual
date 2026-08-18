@@ -25,6 +25,12 @@ const session = {
 
 contextBridge.exposeInMainWorld("mixerSession", session);
 
+const vbCable = {
+  install: () => ipcRenderer.invoke("vbcable:install"),
+};
+
+contextBridge.exposeInMainWorld("vbCable", vbCable);
+
 const scenes = {
   list: () => ipcRenderer.invoke("scenes:list"),
   save: (name: string, data: unknown) => ipcRenderer.invoke("scenes:save", name, data),
@@ -44,6 +50,7 @@ contextBridge.exposeInMainWorld("mixerScenes", scenes);
 contextBridge.exposeInMainWorld("mixerSnapshots", snapshots);
 
 export type AudioEngineBridge = typeof audioEngine;
+export type VbCableBridge = typeof vbCable;
 export type MixerSessionBridge = typeof session;
 export type MixerScenesBridge = typeof scenes;
 export type MixerSnapshotsBridge = typeof snapshots;

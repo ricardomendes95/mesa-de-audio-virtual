@@ -6,6 +6,7 @@ import WebSocket from "ws";
 import { openDatabase, closeDatabase } from "./db";
 import { loadCurrentSession, saveCurrentSession, PersistedSession } from "./session";
 import * as scenes from "./scenes";
+import { installVBCable } from "./vbcable";
 
 const IPC_URL = "ws://127.0.0.1:47812";
 const IS_DEV = !app.isPackaged;
@@ -37,7 +38,22 @@ function startEngineProcess() {
     return;
   }
   console.log("[main] Iniciando Audio Engine:", enginePath);
-  engineProcess = spawn(enginePath, [], { stdio: "inherit" });
+  // audio-engine.exe e um binario de subsistema console do Windows -- se o
+  // processo pai (Electron) nao tiver um console proprio para herdar (caso
+  // do app empacotado, aberto por duplo-clique), o Windows abre uma janela
+  // de terminal nova so para ele. `windowsHide` evita essa janela sempre,
+  // em dev e em produção; stdout/stderr sao encanados de volta para o log
+  // do Electron em vez de "inherit", para nao perder a saida em dev.
+  engineProcess = spawn(enginePath, [], {
+    stdio: ["ignore", "pipe", "pipe"],
+    windowsHide: true,
+  });
+  engineProcess.stdout?.on("data", (chunk: Buffer) => {
+    process.stdout.write(`[audio-engine] ${chunk}`);
+  });
+  engineProcess.stderr?.on("data", (chunk: Buffer) => {
+    process.stderr.write(`[audio-engine] ${chunk}`);
+  });
   engineProcess.on("exit", (code) => {
     console.log("[main] Audio Engine encerrou com codigo", code);
     engineProcess = null;
@@ -120,6 +136,14 @@ function wrapHandler<T extends unknown[]>(fn: (...args: T) => unknown) {
     }
   };
 }
+
+ipcMain.handle("vbcable:install", async () => {
+  try {
+    return await installVBCable();
+  } catch (e) {
+    return { ok: false, error: String(e) };
+  }
+});
 
 ipcMain.handle("scenes:list", wrapHandler(scenes.listScenes));
 ipcMain.handle("scenes:save", wrapHandler((name: string, data: unknown) => scenes.saveScene(name, data)));

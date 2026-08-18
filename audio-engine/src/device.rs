@@ -77,3 +77,18 @@ pub fn find_output_device(id: &str) -> Option<cpal::Device> {
         .ok()?
         .find(|d| d.name().map(|n| n == id).unwrap_or(false))
 }
+
+/// Localiza o dispositivo de saida do VB-CABLE ("CABLE Input (VB-Audio
+/// Virtual Cable)") para a saida virtual (Mic Virtual) -- nao exige
+/// selecao manual do usuario, so precisa do driver instalado.
+pub fn find_vbcable_output_device() -> Option<cpal::Device> {
+    let host = cpal::default_host();
+    host.output_devices().ok()?.find(|d| {
+        d.name()
+            .map(|n| {
+                let n = n.to_lowercase();
+                n.contains("cable") || n.contains("vb-audio")
+            })
+            .unwrap_or(false)
+    })
+}
