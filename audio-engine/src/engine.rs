@@ -35,6 +35,26 @@ use crate::effects;
 use crate::params::{ChannelDspSnapshot, ChannelParams, FxParams, FxSnapshot};
 use crate::recording::{self, RecorderHandle};
 
+/// `timeBeginPeriod` (winmm.dll) -- eleva a resolucao do timer do
+/// processo pra ~1ms, necessario pra `thread::sleep` de duracoes curtas
+/// (sub-15ms) funcionar com precisao no Windows (ver uso em
+/// `master_mix_thread_main`). Nunca chamamos `timeEndPeriod`: a mesa e um
+/// processo dedicado de audio que vive ate o usuario fechar o app, entao
+/// mantem a resolucao elevada pela vida inteira do processo, igual DAWs.
+#[cfg(windows)]
+mod winmm {
+    #[link(name = "winmm")]
+    extern "system" {
+        pub fn timeBeginPeriod(uPeriod: u32) -> u32;
+    }
+}
+#[cfg(not(windows))]
+mod winmm {
+    pub unsafe fn timeBeginPeriod(_period: u32) -> u32 {
+        0
+    }
+}
+
 fn f32_atomic(v: f32) -> AtomicU32 {
     AtomicU32::new(v.to_bits())
 }
@@ -629,7 +649,28 @@ fn master_mix_thread_main(mixer: Arc<Mixer>) {
     let (mut rec_producer, rec_consumer) = rec_ring.split();
     *mixer.recording_consumer.lock().unwrap() = Some(rec_consumer);
 
-    const CHUNK: usize = 480; // ~10ms a 48kHz
+    // Chunk pequeno de proposito: cada amostra so entra no Master depois que
+    // o chunk inteiro em que ela caiu for processado, entao o tamanho do
+    // chunk vira latencia direta. 64 amostras (~1.3ms a 48kHz) reduz isso
+    // de ~10ms (chunk original) pra quase imperceptivel. Medido: o uso de
+    // CPU da thread (~20-23% de um nucleo) e igual com CHUNK 64, 128 ou o
+    // valor original 480 -- o custo e dominado pelo processamento de
+    // reverb/delay/chorus a cada amostra (sempre ligado, mesmo sem sends),
+    // nao pela frequencia de wake-ups da thread. Ou seja, reduzir o chunk
+    // melhora a latencia sem custo extra de CPU. (Era 480/~10ms; reduzido a
+    // pedido do usuario para cortar delay perceptivel no monitor -- ver
+    // docs/context/DECISIONS.md.)
+    //
+    // O Windows so cumpre `thread::sleep` de forma confiavel na casa de 1ms
+    // se o timer do processo for elevado para essa resolucao (o padrao do
+    // SO e ~15.6ms, o que faria qualquer sleep sub-milissegundo estourar e
+    // destruir a cadencia). `timeBeginPeriod(1)` (chamado uma vez abaixo)
+    // resolve isso -- tecnica padrao em audio/timing de tempo real no
+    // Windows (o mesmo truque usado por DAWs).
+    unsafe {
+        winmm::timeBeginPeriod(1);
+    }
+    const CHUNK: usize = 64;
     let chunk_dur = Duration::from_secs_f64(CHUNK as f64 / sample_rate as f64);
     let mut next_tick = Instant::now();
 
@@ -693,11 +734,16 @@ fn master_mix_thread_main(mixer: Arc<Mixer>) {
             store_f32(&mixer.master_peak, local_peak);
         }
 
+        // Margem de spin menor que o proprio chunk (~700us a 48kHz): dorme
+        // ate perto da hora e so entao gira ocupado pro ultimo trecho, pra
+        // nao perder precisao por causa da granularidade grosseira do
+        // scheduler do Windows (~15ms por padrao).
         let now = Instant::now();
         if next_tick > now {
             let remaining = next_tick - now;
-            if remaining > Duration::from_millis(1) {
-                std::thread::sleep(remaining - Duration::from_millis(1));
+            const SPIN_MARGIN: Duration = Duration::from_micros(50);
+            if remaining > SPIN_MARGIN {
+                std::thread::sleep(remaining - SPIN_MARGIN);
             }
             while Instant::now() < next_tick {
                 std::hint::spin_loop();
