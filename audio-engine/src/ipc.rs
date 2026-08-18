@@ -50,6 +50,13 @@ enum ClientCommand {
         #[serde(rename = "deviceId")]
         device_id: String,
     },
+    SetVirtualOutputDevice {
+        #[serde(rename = "deviceId")]
+        device_id: String,
+    },
+    SetVirtualOutputEnabled {
+        enabled: bool,
+    },
     SetHpf {
         #[serde(rename = "channelId")]
         channel_id: String,
@@ -166,9 +173,18 @@ enum ServerEvent {
         #[serde(rename = "deviceName")]
         device_name: String,
     },
+    VirtualOutputChanged {
+        #[serde(rename = "deviceName")]
+        device_name: Option<String>,
+        enabled: bool,
+    },
     Status {
         #[serde(rename = "outputDeviceName")]
         output_device_name: String,
+        #[serde(rename = "virtualOutputDeviceName")]
+        virtual_output_device_name: Option<String>,
+        #[serde(rename = "virtualOutputEnabled")]
+        virtual_output_enabled: bool,
     },
     Error {
         message: String,
@@ -182,6 +198,14 @@ enum ServerEvent {
     },
 }
 
+fn status_event(engine: &Arc<EngineHandle>) -> ServerEvent {
+    ServerEvent::Status {
+        output_device_name: engine.mixer.output_device_name.lock().unwrap().clone(),
+        virtual_output_device_name: engine.mixer.virtual_output_device_name.lock().unwrap().clone(),
+        virtual_output_enabled: engine.mixer.virtual_output_enabled.load(std::sync::atomic::Ordering::Relaxed),
+    }
+}
+
 async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> ServerEvent {
     match cmd {
         ClientCommand::ListInputDevices => ServerEvent::InputDevices {
@@ -193,9 +217,7 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
         ClientCommand::ListChannels => ServerEvent::Channels {
             channels: engine.mixer.list_channels(),
         },
-        ClientCommand::GetStatus => ServerEvent::Status {
-            output_device_name: engine.mixer.output_device_name.lock().unwrap().clone(),
-        },
+        ClientCommand::GetStatus => status_event(engine),
         ClientCommand::CreateChannel { device_id, name } => {
             match engine.create_channel(device_id, name).await {
                 Ok(channel) => ServerEvent::ChannelCreated { channel },
@@ -279,7 +301,25 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
         }
         ClientCommand::SetRecordingsDir { path } => {
             engine.mixer.set_recordings_dir(path);
-            ServerEvent::Status { output_device_name: engine.mixer.output_device_name.lock().unwrap().clone() }
+            status_event(engine)
+        }
+        ClientCommand::SetVirtualOutputDevice { device_id } => {
+            match engine.set_virtual_output_device(device_id).await {
+                Ok(()) => ServerEvent::VirtualOutputChanged {
+                    device_name: engine.mixer.virtual_output_device_name.lock().unwrap().clone(),
+                    enabled: engine.mixer.virtual_output_enabled.load(std::sync::atomic::Ordering::Relaxed),
+                },
+                Err(message) => ServerEvent::Error { message },
+            }
+        }
+        ClientCommand::SetVirtualOutputEnabled { enabled } => {
+            match engine.set_virtual_output_enabled(enabled).await {
+                Ok(()) => ServerEvent::VirtualOutputChanged {
+                    device_name: engine.mixer.virtual_output_device_name.lock().unwrap().clone(),
+                    enabled: engine.mixer.virtual_output_enabled.load(std::sync::atomic::Ordering::Relaxed),
+                },
+                Err(message) => ServerEvent::Error { message },
+            }
         }
         ClientCommand::StartRecording => match engine.start_recording().await {
             Ok(path) => ServerEvent::RecordingStarted { path },

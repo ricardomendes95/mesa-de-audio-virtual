@@ -21,7 +21,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{SampleFormat, StreamConfig};
 use ringbuf::traits::{Consumer, Producer, Split};
-use ringbuf::{HeapCons, HeapRb};
+use ringbuf::{HeapCons, HeapProd, HeapRb};
 use serde::Serialize;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
@@ -87,6 +87,16 @@ pub struct Mixer {
     master_peak: AtomicU32,
     output_sample_rate: AtomicU32,
     pub output_device_name: Mutex<String>,
+    /// Nome do dispositivo de saida virtual (ex: VB-CABLE) selecionado pelo
+    /// usuario, independente de estar habilitado no momento ou nao.
+    pub virtual_output_device_name: Mutex<Option<String>>,
+    pub virtual_output_enabled: AtomicBool,
+    /// Ponta produtora do ring buffer da saida virtual -- alimentada pelo
+    /// callback do stream de monitor (sempre que a saida virtual esta
+    /// habilitada) e consumida pelo stream do dispositivo virtual. `None`
+    /// quando a saida virtual esta desabilitada (o callback do monitor
+    /// simplesmente pula o push nesse caso).
+    virtual_output_producer: Mutex<Option<HeapProd<f32>>>,
     pub fx: FxParams,
     /// Amostras do Master (mono, pos-limiter) para o RTA. Consumidas
     /// periodicamente por `analyzer::RtaAnalyzer` (ver ipc.rs).
@@ -109,6 +119,9 @@ impl Mixer {
             master_peak: f32_atomic(0.0),
             output_sample_rate: AtomicU32::new(48000),
             output_device_name: Mutex::new(String::new()),
+            virtual_output_device_name: Mutex::new(None),
+            virtual_output_enabled: AtomicBool::new(false),
+            virtual_output_producer: Mutex::new(None),
             fx: FxParams::default(),
             rta_consumer: Mutex::new(None),
             recording_consumer: Mutex::new(None),
@@ -282,6 +295,14 @@ enum AudioCommand {
         device_id: String,
         reply: oneshot::Sender<Result<(), String>>,
     },
+    SetVirtualOutputDevice {
+        device_id: String,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
+    SetVirtualOutputEnabled {
+        enabled: bool,
+        reply: oneshot::Sender<Result<(), String>>,
+    },
 }
 
 /// Alca leve (Send+Sync) usada pelo resto do programa para falar com o motor.
@@ -316,6 +337,22 @@ impl EngineHandle {
         let (tx, rx) = oneshot::channel();
         self.audio_tx
             .send(AudioCommand::SetOutputDevice { device_id, reply: tx })
+            .map_err(|_| "audio thread indisponivel".to_string())?;
+        rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
+    }
+
+    pub async fn set_virtual_output_device(&self, device_id: String) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.audio_tx
+            .send(AudioCommand::SetVirtualOutputDevice { device_id, reply: tx })
+            .map_err(|_| "audio thread indisponivel".to_string())?;
+        rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
+    }
+
+    pub async fn set_virtual_output_enabled(&self, enabled: bool) -> Result<(), String> {
+        let (tx, rx) = oneshot::channel();
+        self.audio_tx
+            .send(AudioCommand::SetVirtualOutputEnabled { enabled, reply: tx })
             .map_err(|_| "audio thread indisponivel".to_string())?;
         rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
     }
@@ -406,8 +443,83 @@ fn audio_thread_main(
                 })();
                 let _ = reply.send(result);
             }
+            AudioCommand::SetVirtualOutputDevice { device_id, reply } => {
+                *mixer.virtual_output_device_name.lock().unwrap() = Some(device_id.clone());
+                let result = if mixer.virtual_output_enabled.load(Ordering::Relaxed) {
+                    open_virtual_output(&device_id, &mixer, &mut streams)
+                } else {
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
+            AudioCommand::SetVirtualOutputEnabled { enabled, reply } => {
+                let result = if enabled {
+                    let device_id = mixer.virtual_output_device_name.lock().unwrap().clone();
+                    match device_id {
+                        Some(device_id) => open_virtual_output(&device_id, &mixer, &mut streams),
+                        None => Err("nenhum dispositivo de saida virtual selecionado".to_string()),
+                    }
+                } else {
+                    streams.remove("__virtual_output__");
+                    *mixer.virtual_output_producer.lock().unwrap() = None;
+                    mixer.virtual_output_enabled.store(false, Ordering::Relaxed);
+                    Ok(())
+                };
+                let _ = reply.send(result);
+            }
         }
     }
+}
+
+/// (Re)abre o stream de saida virtual no dispositivo indicado, criando um
+/// novo par produtor/consumidor de ring buffer -- o produtor passa a ser
+/// alimentado pelo callback do stream de monitor (ver `build_output_stream`)
+/// e o consumidor e movido para dentro do novo `cpal::Stream`.
+fn open_virtual_output(
+    device_id: &str,
+    mixer: &Arc<Mixer>,
+    streams: &mut HashMap<String, cpal::Stream>,
+) -> Result<(), String> {
+    let device = device::find_output_device(device_id)
+        .ok_or_else(|| "dispositivo de saida virtual nao encontrado".to_string())?;
+    let ring = HeapRb::<f32>::new(8192);
+    let (producer, consumer) = ring.split();
+    let stream = build_virtual_output_stream(&device, consumer)?;
+    streams.insert("__virtual_output__".to_string(), stream);
+    *mixer.virtual_output_producer.lock().unwrap() = Some(producer);
+    mixer.virtual_output_enabled.store(true, Ordering::Relaxed);
+    Ok(())
+}
+
+/// Stream de saida virtual: apenas escoa o ring buffer alimentado pelo
+/// Master do stream de monitor (sem recalcular a mixagem) -- evita disputar
+/// os consumidores de entrada por canal, que sao single-consumer.
+fn build_virtual_output_stream(device: &cpal::Device, mut consumer: HeapCons<f32>) -> Result<cpal::Stream, String> {
+    let config = device.default_output_config().map_err(|e| e.to_string())?;
+    if config.sample_format() != SampleFormat::F32 {
+        return Err(format!("Formato de saida nao suportado ainda: {:?}", config.sample_format()));
+    }
+    let stream_config: StreamConfig = config.config();
+    let out_channels = stream_config.channels as usize;
+
+    let stream = device
+        .build_output_stream(
+            &stream_config,
+            move |data: &mut [f32], _| {
+                for frame in data.chunks_mut(out_channels) {
+                    let sample = consumer.try_pop().unwrap_or(0.0);
+                    for s in frame.iter_mut() {
+                        *s = sample;
+                    }
+                }
+            },
+            move |err| eprintln!("Erro no stream de saida virtual: {err}"),
+            None,
+        )
+        .map_err(|e| e.to_string())?;
+
+    stream.play().map_err(|e| e.to_string())?;
+    Ok(stream)
 }
 
 fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal::Stream, String> {
@@ -480,6 +592,11 @@ fn build_output_stream(device: &cpal::Device, mixer: Arc<Mixer>) -> Result<cpal:
                         local_peak = local_peak.max(sum.abs());
                         let _ = rta_producer.try_push(sum);
                         let _ = rec_producer.try_push(sum);
+                        if let Ok(mut guard) = mixer.virtual_output_producer.try_lock() {
+                            if let Some(p) = guard.as_mut() {
+                                let _ = p.try_push(sum);
+                            }
+                        }
                         for s in frame.iter_mut() {
                             *s = sum;
                         }

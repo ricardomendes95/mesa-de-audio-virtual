@@ -12,6 +12,7 @@ function peakToPercent(peak: number): number {
 export function MasterStrip() {
   const masterPeak = useMixerStore((s) => s.masterPeak);
   const outputDeviceName = useMixerStore((s) => s.outputDeviceName);
+  const virtualOutputEnabled = useMixerStore((s) => s.virtualOutputEnabled);
 
   return (
     <div className="channel-strip master">
@@ -21,8 +22,10 @@ export function MasterStrip() {
           <div className="vu-meter-fill" style={{ height: `${peakToPercent(masterPeak)}%` }} />
         </div>
       </div>
-      <div className="channel-buttons" style={{ visibility: "hidden" }}>
-        <button className="mute-btn">MUTE</button>
+      <div className="channel-buttons" style={{ visibility: virtualOutputEnabled ? "visible" : "hidden" }}>
+        <button className="mute-btn active" style={{ fontSize: 9, pointerEvents: "none" }}>
+          MIC VIRTUAL
+        </button>
       </div>
       <div className="channel-name" title={outputDeviceName}>
         {outputDeviceName || "sem saida"}

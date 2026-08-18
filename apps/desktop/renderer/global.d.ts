@@ -86,7 +86,13 @@ export type EngineEvent =
       recordingElapsedSeconds: number;
     }
   | { type: "outputDeviceChanged"; deviceName: string }
-  | { type: "status"; outputDeviceName: string }
+  | { type: "virtualOutputChanged"; deviceName: string | null; enabled: boolean }
+  | {
+      type: "status";
+      outputDeviceName: string;
+      virtualOutputDeviceName: string | null;
+      virtualOutputEnabled: boolean;
+    }
   | ({ type: "fxParams" } & FxSnapshot)
   | { type: "rta"; bands: number[] }
   | { type: "recordingStarted"; path: string }
@@ -105,6 +111,8 @@ export interface PersistedSession {
   version: number;
   channels: PersistedChannelConfig[];
   outputDeviceId: string | null;
+  virtualOutputDeviceId: string | null;
+  virtualOutputEnabled: boolean;
   fx: FxSnapshot;
 }
 

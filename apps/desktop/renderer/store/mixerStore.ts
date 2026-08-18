@@ -75,6 +75,8 @@ interface MixerState {
   peaks: Record<string, number>;
   masterPeak: number;
   outputDeviceName: string;
+  virtualOutputDeviceName: string | null;
+  virtualOutputEnabled: boolean;
   lastError: string | null;
   selectedChannelId: string | null;
   viewMode: "mixer" | "edit";
@@ -124,6 +126,8 @@ interface MixerState {
   setMute: (channelId: string, muted: boolean) => void;
   setSolo: (channelId: string, solo: boolean) => void;
   setOutputDevice: (deviceId: string) => void;
+  setVirtualOutputDevice: (deviceId: string) => void;
+  setVirtualOutputEnabled: (enabled: boolean) => void;
   setHpf: (channelId: string, patch: { enabled?: boolean; freqHz?: number }) => void;
   setEqBand: (
     channelId: string,
@@ -169,6 +173,8 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   peaks: {},
   masterPeak: 0,
   outputDeviceName: "",
+  virtualOutputDeviceName: null,
+  virtualOutputEnabled: false,
   lastError: null,
   selectedChannelId: null,
   viewMode: "mixer",
@@ -206,6 +212,8 @@ export const useMixerStore = create<MixerState>((set, get) => ({
           dsp: ch.dsp,
         })),
       outputDeviceId: state.outputDeviceName || null,
+      virtualOutputDeviceId: state.virtualOutputDeviceName,
+      virtualOutputEnabled: state.virtualOutputEnabled,
       fx: state.fx,
     };
   },
@@ -244,6 +252,12 @@ export const useMixerStore = create<MixerState>((set, get) => ({
 
     if (data.outputDeviceId) {
       send({ type: "setOutputDevice", deviceId: data.outputDeviceId });
+    }
+    if (data.virtualOutputDeviceId) {
+      send({ type: "setVirtualOutputDevice", deviceId: data.virtualOutputDeviceId });
+      if (data.virtualOutputEnabled) {
+        send({ type: "setVirtualOutputEnabled", enabled: true });
+      }
     }
     if (data.fx) {
       send({ type: "setReverb", roomSize: data.fx.reverbRoomSize, damping: data.fx.reverbDamping });
@@ -393,8 +407,15 @@ export const useMixerStore = create<MixerState>((set, get) => ({
       case "outputDeviceChanged":
         set({ outputDeviceName: event.deviceName });
         break;
+      case "virtualOutputChanged":
+        set({ virtualOutputDeviceName: event.deviceName, virtualOutputEnabled: event.enabled });
+        break;
       case "status":
-        set({ outputDeviceName: event.outputDeviceName });
+        set({
+          outputDeviceName: event.outputDeviceName,
+          virtualOutputDeviceName: event.virtualOutputDeviceName,
+          virtualOutputEnabled: event.virtualOutputEnabled,
+        });
         break;
       case "fxParams":
         set({
@@ -438,6 +459,8 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   setMute: (channelId, muted) => send({ type: "setMute", channelId, muted }),
   setSolo: (channelId, solo) => send({ type: "setSolo", channelId, solo }),
   setOutputDevice: (deviceId) => send({ type: "setOutputDevice", deviceId }),
+  setVirtualOutputDevice: (deviceId) => send({ type: "setVirtualOutputDevice", deviceId }),
+  setVirtualOutputEnabled: (enabled) => send({ type: "setVirtualOutputEnabled", enabled }),
   setHpf: (channelId, patch) => send({ type: "setHpf", channelId, ...patch }),
   setEqBand: (channelId, band, patch) => send({ type: "setEqBand", channelId, band, ...patch }),
   setGate: (channelId, patch) => send({ type: "setGate", channelId, ...patch }),
