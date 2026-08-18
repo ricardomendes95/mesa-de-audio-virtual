@@ -93,6 +93,9 @@ export type EngineEvent =
   | { type: "outputDeviceChanged"; deviceName: string; monitorEnabled: boolean }
   | { type: "virtualOutputChanged"; deviceName: string | null; enabled: boolean }
   | { type: "masterGainChanged"; db: number }
+  | { type: "latencyMeasuring" }
+  | { type: "latencyMeasured"; ms: number }
+  | { type: "latencyFailed"; message: string }
   | {
       type: "status";
       outputDeviceName: string;

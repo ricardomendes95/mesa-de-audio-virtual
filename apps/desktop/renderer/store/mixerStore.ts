@@ -96,6 +96,10 @@ interface MixerState {
   setNextRecordingName: (name: string) => void;
   refreshRecordingsDir: () => Promise<void>;
   chooseRecordingsDir: () => Promise<void>;
+  measuringLatency: boolean;
+  lastLatencyMs: number | null;
+  lastLatencyError: string | null;
+  measureLatency: (channelId: string) => void;
   /** Canais salvos cujo dispositivo nao foi encontrado ao restaurar a sessao (secao 41 do doc). */
   offlineChannels: PersistedChannelConfig[];
   /** deviceId -> fila de configs salvas aguardando o evento channelCreated correspondente. */
@@ -203,6 +207,9 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   lastRecordingPath: null,
   recordingsDir: "",
   nextRecordingName: "",
+  measuringLatency: false,
+  lastLatencyMs: null,
+  lastLatencyError: null,
   offlineChannels: [],
   pendingRestorations: {},
   hasRestoredSession: false,
@@ -444,6 +451,15 @@ export const useMixerStore = create<MixerState>((set, get) => ({
       case "masterGainChanged":
         set({ masterGainDb: event.db });
         break;
+      case "latencyMeasuring":
+        set({ measuringLatency: true, lastLatencyMs: null, lastLatencyError: null });
+        break;
+      case "latencyMeasured":
+        set({ measuringLatency: false, lastLatencyMs: event.ms, lastLatencyError: null });
+        break;
+      case "latencyFailed":
+        set({ measuringLatency: false, lastLatencyMs: null, lastLatencyError: event.message });
+        break;
       case "status":
         set({
           outputDeviceName: event.outputDeviceName,
@@ -526,4 +542,5 @@ export const useMixerStore = create<MixerState>((set, get) => ({
     send({ type: "startRecording", name: name || undefined });
   },
   stopRecording: () => send({ type: "stopRecording" }),
+  measureLatency: (channelId) => send({ type: "measureLatency", channelId }),
 }));

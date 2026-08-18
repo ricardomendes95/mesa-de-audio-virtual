@@ -30,13 +30,26 @@ export function SidePanel() {
   const setNextRecordingName = useMixerStore((s) => s.setNextRecordingName);
   const refreshRecordingsDir = useMixerStore((s) => s.refreshRecordingsDir);
   const chooseRecordingsDir = useMixerStore((s) => s.chooseRecordingsDir);
+  const channels = useMixerStore((s) => s.channels);
+  const channelOrder = useMixerStore((s) => s.channelOrder);
+  const measuringLatency = useMixerStore((s) => s.measuringLatency);
+  const lastLatencyMs = useMixerStore((s) => s.lastLatencyMs);
+  const lastLatencyError = useMixerStore((s) => s.lastLatencyError);
+  const measureLatency = useMixerStore((s) => s.measureLatency);
 
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+  const [latencyChannelId, setLatencyChannelId] = useState("");
 
   useEffect(() => {
     void refreshRecordingsDir();
   }, [refreshRecordingsDir]);
+
+  useEffect(() => {
+    if (!latencyChannelId && channelOrder.length > 0) {
+      setLatencyChannelId(channelOrder[0]);
+    }
+  }, [channelOrder, latencyChannelId]);
 
   const vbCableDetected = outputDevices.some((d) => isVirtualDevice(d.name));
 
@@ -142,6 +155,43 @@ export function SidePanel() {
         className="output-select"
         style={{ marginBottom: 8 }}
       />
+
+      <h3>🕐 Medir latência</h3>
+      <select
+        className="output-select"
+        style={{ marginBottom: 4 }}
+        value={latencyChannelId}
+        onChange={(e) => setLatencyChannelId(e.target.value)}
+        disabled={channelOrder.length === 0}
+      >
+        {channelOrder.length === 0 && <option value="">Crie um canal primeiro</option>}
+        {channelOrder.map((id) => (
+          <option key={id} value={id}>
+            {channels[id]?.name ?? id}
+          </option>
+        ))}
+      </select>
+      <button
+        className="mute-btn"
+        style={{ width: "100%", marginTop: 0, marginBottom: 4 }}
+        disabled={!latencyChannelId || measuringLatency}
+        onClick={() => measureLatency(latencyChannelId)}
+      >
+        {measuringLatency ? "MEDINDO..." : "MEDIR LATÊNCIA"}
+      </button>
+      {lastLatencyMs !== null && (
+        <p style={{ fontSize: 12, color: "#7de79c", marginTop: 0, marginBottom: 4, fontWeight: 700 }}>
+          Latência: {lastLatencyMs.toFixed(1)} ms
+        </p>
+      )}
+      {lastLatencyError && (
+        <p style={{ fontSize: 11, color: "#ff8080", marginTop: 0, marginBottom: 4 }}>{lastLatencyError}</p>
+      )}
+      <p style={{ fontSize: 11, color: "#888", marginTop: 0, marginBottom: 8 }}>
+        Toca um bipe curto pelo Master e mede quanto tempo ele leva pra voltar pelo microfone escolhido. Precisa de
+        um loopback: um cabo da saída pra entrada, ou o microfone perto o suficiente da caixa/fone pra captar o
+        som.
+      </p>
 
       <h3>Entradas disponiveis</h3>
       {inputDevices.length === 0 && <p style={{ fontSize: 12, color: "#666" }}>Nenhum dispositivo detectado.</p>}

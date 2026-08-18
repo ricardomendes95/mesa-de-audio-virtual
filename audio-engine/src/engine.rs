@@ -146,6 +146,16 @@ pub struct Mixer {
     /// (userData/recordings), consistente com o SQLite. Fallback relativo
     /// "recordings" se nunca for setada (ex: engine rodado standalone).
     pub recordings_dir: Mutex<String>,
+    /// Estado do teste de latencia (mic -> saida) em andamento, ver
+    /// `arm_latency_probe`/`poll_latency_probe` e `master_mix_thread_main`.
+    /// `active` e checado a cada callback de audio (canal armado e thread de
+    /// mixagem), entao fica como atomic separado pra nao pagar lock de
+    /// Mutex quando nao ha teste rodando (o caso comum).
+    latency_probe_active: AtomicBool,
+    latency_probe_channel_id: Mutex<Option<String>>,
+    latency_probe_armed_at: Mutex<Option<Instant>>,
+    latency_probe_injected_at: Mutex<Option<Instant>>,
+    latency_probe_detected_at: Mutex<Option<Instant>>,
 }
 
 impl Mixer {
@@ -165,6 +175,11 @@ impl Mixer {
             rta_consumer: Mutex::new(None),
             recording_consumer: Mutex::new(None),
             recordings_dir: Mutex::new("recordings".to_string()),
+            latency_probe_active: AtomicBool::new(false),
+            latency_probe_channel_id: Mutex::new(None),
+            latency_probe_armed_at: Mutex::new(None),
+            latency_probe_injected_at: Mutex::new(None),
+            latency_probe_detected_at: Mutex::new(None),
         })
     }
 
@@ -339,6 +354,56 @@ impl Mixer {
             channels,
             master_peak: f32::from_bits(self.master_peak.swap(0.0f32.to_bits(), Ordering::Relaxed)),
         }
+    }
+
+    /// Arma um teste de latencia (mic -> saida): a thread de mixagem injeta
+    /// um bipe curto no Master no proximo chunk, e o callback de captura do
+    /// canal indicado fica de olho pra detectar quando ele volta. So um
+    /// teste por vez (armar um novo substitui qualquer um em andamento).
+    pub fn arm_latency_probe(&self, channel_id: &str) -> Result<(), String> {
+        if !self.channels.lock().unwrap().contains_key(channel_id) {
+            return Err("canal nao encontrado".to_string());
+        }
+        *self.latency_probe_channel_id.lock().unwrap() = Some(channel_id.to_string());
+        *self.latency_probe_armed_at.lock().unwrap() = Some(Instant::now());
+        *self.latency_probe_injected_at.lock().unwrap() = None;
+        *self.latency_probe_detected_at.lock().unwrap() = None;
+        self.latency_probe_active.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Chamado periodicamente (a cada broadcast de meters, ~100ms -- ver
+    /// `ipc.rs::run_meter_broadcast`) pra ver se o teste em andamento
+    /// terminou: `Some(Ok(ms))` quando detectado, `Some(Err(..))` se expirou
+    /// sem detectar (3s), `None` enquanto ainda esta esperando ou nao ha
+    /// teste ativo.
+    pub fn poll_latency_probe(&self) -> Option<Result<f32, String>> {
+        if !self.latency_probe_active.load(Ordering::Relaxed) {
+            return None;
+        }
+        if let Some(detected) = *self.latency_probe_detected_at.lock().unwrap() {
+            let injected = self.latency_probe_injected_at.lock().unwrap().unwrap_or(detected);
+            let ms = detected.saturating_duration_since(injected).as_secs_f32() * 1000.0;
+            self.clear_latency_probe();
+            return Some(Ok(ms));
+        }
+        let armed_at = self.latency_probe_armed_at.lock().unwrap();
+        if armed_at.map(|t| t.elapsed() > Duration::from_secs(3)).unwrap_or(true) {
+            drop(armed_at);
+            self.clear_latency_probe();
+            return Some(Err(
+                "Nao detectado -- verifique o loopback (cabo da saida pra entrada, ou microfone perto da caixa/fone) e o volume do monitor".to_string(),
+            ));
+        }
+        None
+    }
+
+    fn clear_latency_probe(&self) {
+        self.latency_probe_active.store(false, Ordering::Relaxed);
+        *self.latency_probe_channel_id.lock().unwrap() = None;
+        *self.latency_probe_armed_at.lock().unwrap() = None;
+        *self.latency_probe_injected_at.lock().unwrap() = None;
+        *self.latency_probe_detected_at.lock().unwrap() = None;
     }
 }
 
@@ -696,6 +761,17 @@ fn master_mix_thread_main(mixer: Arc<Mixer>) {
     let chunk_dur = Duration::from_secs_f64(CHUNK as f64 / sample_rate as f64);
     let mut next_tick = Instant::now();
 
+    // Teste de latencia (mic -> saida, ver `Mixer::arm_latency_probe`):
+    // bipe curto injetado direto no Master, depois do ganho geral (assim
+    // funciona mesmo com o Master baixo) e antes do limiter (assim nao
+    // estoura o teto de forma descontrolada). `test_tone_remaining` conta
+    // quantas amostras do bipe ainda faltam tocar.
+    const TEST_TONE_FREQ_HZ: f32 = 2000.0;
+    const TEST_TONE_AMPLITUDE: f32 = 0.8;
+    const TEST_TONE_DURATION_MS: f32 = 6.0;
+    let mut test_tone_remaining: usize = 0;
+    let mut test_tone_phase: f32 = 0.0;
+
     loop {
         next_tick += chunk_dur;
 
@@ -707,6 +783,15 @@ fn master_mix_thread_main(mixer: Arc<Mixer>) {
         let chorus_rate = load_f32(&mixer.fx.chorus.rate_hz);
         let chorus_depth = load_f32(&mixer.fx.chorus.depth_ms);
         let master_gain = 10f32.powf(mixer.master_gain_db() / 20.0);
+
+        if mixer.latency_probe_active.load(Ordering::Relaxed) && test_tone_remaining == 0 {
+            let mut injected_at = mixer.latency_probe_injected_at.lock().unwrap();
+            if injected_at.is_none() {
+                test_tone_remaining = ((TEST_TONE_DURATION_MS / 1000.0) * sample_rate) as usize;
+                test_tone_phase = 0.0;
+                *injected_at = Some(Instant::now());
+            }
+        }
 
         let mut local_peak = 0.0f32;
         if let Ok(mut guard) = mixer.channels.try_lock() {
@@ -735,6 +820,12 @@ fn master_mix_thread_main(mixer: Arc<Mixer>) {
                     + chorus.process(chorus_send, sample_rate, chorus_rate, chorus_depth);
 
                 let mut sum = (dry_sum + wet) * master_gain;
+                if test_tone_remaining > 0 {
+                    sum += TEST_TONE_AMPLITUDE
+                        * (2.0 * std::f32::consts::PI * TEST_TONE_FREQ_HZ * test_tone_phase / sample_rate).sin();
+                    test_tone_phase += 1.0;
+                    test_tone_remaining -= 1;
+                }
                 sum = limiter.process(sum, sample_rate, MASTER_CEILING_DB).clamp(-1.0, 1.0);
                 local_peak = local_peak.max(sum.abs());
                 let _ = rta_producer.try_push(sum);
@@ -810,6 +901,13 @@ fn create_channel(
     let in_peak_cb = Arc::clone(&in_peak);
     let gr_cb = Arc::clone(&gain_reduction_db);
     let params_cb = Arc::clone(&params);
+
+    // Id gerado aqui (antes do stream existir) pra poder ser capturado pela
+    // closure do callback -- usado no teste de latencia pra saber se ESTE
+    // canal e o alvo do probe armado no momento (`mixer.arm_latency_probe`).
+    let id = uuid::Uuid::new_v4().to_string();
+    let id_cb = id.clone();
+    let mixer_cb = Arc::clone(mixer);
 
     // Estado interno do pipeline (coeficientes + memoria dos filtros,
     // envelopes de gate/compressor). Vive so dentro desta closure -- nunca
@@ -911,10 +1009,23 @@ fn create_channel(
                     let _ = producer.try_push(processed);
                 };
 
+                // Teste de latencia (ver Mixer::arm_latency_probe): so este
+                // canal, se for o alvo armado, fica de olho no bipe voltando
+                // pelo microfone. Checagem cara (lock) feita uma vez por
+                // callback, nao por amostra -- o resto e so comparacao.
+                const LATENCY_DETECT_THRESHOLD: f32 = 0.05;
+                let is_latency_target = mixer_cb.latency_probe_active.load(Ordering::Relaxed)
+                    && mixer_cb.latency_probe_channel_id.lock().unwrap().as_deref() == Some(id_cb.as_str());
+                let mut latency_detected_now = false;
+
                 let mut local_in_peak = 0.0f32;
                 for frame in data.chunks(in_channels) {
                     let mono = frame.iter().sum::<f32>() / in_channels as f32;
                     local_in_peak = local_in_peak.max(mono.abs());
+
+                    if is_latency_target && !latency_detected_now && mono.abs() > LATENCY_DETECT_THRESHOLD {
+                        latency_detected_now = true;
+                    }
 
                     if denoise_enabled {
                         // nnnoiseless espera amostras PCM16 (escala -32768..32767),
@@ -932,6 +1043,13 @@ fn create_channel(
                         run_stage(mono, &mut local_peak, &mut local_gr);
                     }
                 }
+                if latency_detected_now {
+                    let mut detected_at = mixer_cb.latency_probe_detected_at.lock().unwrap();
+                    if detected_at.is_none() {
+                        *detected_at = Some(Instant::now());
+                    }
+                }
+
                 let prev = load_f32(&peak_cb);
                 if local_peak > prev {
                     store_f32(&peak_cb, local_peak);
@@ -949,7 +1067,6 @@ fn create_channel(
 
     stream.play().map_err(|e| e.to_string())?;
 
-    let id = uuid::Uuid::new_v4().to_string();
     let channel_name = name.unwrap_or_else(|| device_id.to_string());
     let dsp_snapshot = params.snapshot();
 

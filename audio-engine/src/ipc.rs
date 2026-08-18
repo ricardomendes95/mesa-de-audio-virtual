@@ -144,6 +144,10 @@ enum ClientCommand {
         name: Option<String>,
     },
     StopRecording,
+    MeasureLatency {
+        #[serde(rename = "channelId")]
+        channel_id: String,
+    },
 }
 
 #[derive(Serialize)]
@@ -178,6 +182,13 @@ enum ServerEvent {
         path: String,
     },
     RecordingStopped,
+    LatencyMeasuring,
+    LatencyMeasured {
+        ms: f32,
+    },
+    LatencyFailed {
+        message: String,
+    },
     OutputDeviceChanged {
         #[serde(rename = "deviceName")]
         device_name: String,
@@ -360,6 +371,10 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
             Ok(()) => ServerEvent::RecordingStopped,
             Err(message) => ServerEvent::Error { message },
         },
+        ClientCommand::MeasureLatency { channel_id } => match engine.mixer.arm_latency_probe(&channel_id) {
+            Ok(()) => ServerEvent::LatencyMeasuring,
+            Err(message) => ServerEvent::LatencyFailed { message },
+        },
     }
 }
 
@@ -461,6 +476,16 @@ pub async fn run_meter_broadcast(engine: Arc<EngineHandle>, meter_tx: broadcast:
         };
         if let Ok(json) = serde_json::to_string(&event) {
             let _ = meter_tx.send(json);
+        }
+
+        if let Some(result) = engine.mixer.poll_latency_probe() {
+            let latency_event = match result {
+                Ok(ms) => ServerEvent::LatencyMeasured { ms },
+                Err(message) => ServerEvent::LatencyFailed { message },
+            };
+            if let Ok(json) = serde_json::to_string(&latency_event) {
+                let _ = meter_tx.send(json);
+            }
         }
     }
 }
