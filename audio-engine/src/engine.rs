@@ -583,6 +583,27 @@ fn audio_thread_main(
     }
 }
 
+/// Tamanho de buffer que tentamos pedir ao driver (captura e saida), em
+/// frames -- ~5.3ms a 48kHz. So e usado se o dispositivo anunciar um range
+/// suportado (`SupportedBufferSize::Range`) que cubra esse valor (clampado);
+/// se o dispositivo nao informar range (`Unknown`, comum em alguns drivers),
+/// caimos no `BufferSize::Default` de sempre, sem tentar forcar nada.
+const LOW_LATENCY_FRAMES: cpal::FrameCount = 256;
+
+/// Deriva um `StreamConfig` com buffer pequeno a partir do config padrao do
+/// dispositivo, clampado ao range que ele proprio anuncia suportar -- pedido
+/// do usuario pra cortar a latencia de hardware entre microfone e retorno
+/// (ver docs/context/DECISIONS.md). Sem isso, `BufferSize::Default` deixa o
+/// Windows/driver escolher, que costuma ser maior que o necessario em modo
+/// compartilhado do WASAPI.
+fn low_latency_config(supported: &cpal::SupportedStreamConfig) -> StreamConfig {
+    let mut cfg = supported.config();
+    if let cpal::SupportedBufferSize::Range { min, max } = supported.buffer_size() {
+        cfg.buffer_size = cpal::BufferSize::Fixed(LOW_LATENCY_FRAMES.clamp(*min, *max));
+    }
+    cfg
+}
+
 /// Abre um stream de saida "relay": so escoa o ring buffer alimentado pela
 /// thread de mixagem (`master_mix_thread_main`), sem recalcular a mixagem
 /// -- usado tanto pelo monitor quanto pela saida virtual, evitando abrir
@@ -596,7 +617,8 @@ fn open_relay_stream(
     if config.sample_format() != SampleFormat::F32 {
         return Err(format!("Formato de saida nao suportado ainda: {:?}", config.sample_format()));
     }
-    let stream_config: StreamConfig = config.config();
+    let stream_config = low_latency_config(&config);
+    println!("Saida '{}': buffer = {:?}", device.name().unwrap_or_default(), stream_config.buffer_size);
     let out_channels = stream_config.channels as usize;
 
     let ring = HeapRb::<f32>::new(8192);
@@ -766,7 +788,8 @@ fn create_channel(
     if config.sample_format() != SampleFormat::F32 {
         return Err(format!("Formato de entrada nao suportado ainda: {:?}", config.sample_format()));
     }
-    let stream_config: StreamConfig = config.config();
+    let stream_config = low_latency_config(&config);
+    println!("Entrada '{}': buffer = {:?}", device.name().unwrap_or_default(), stream_config.buffer_size);
     let in_channels = stream_config.channels as usize;
     let sample_rate = stream_config.sample_rate.0 as f32;
     let out_sr = mixer.output_sample_rate.load(Ordering::Relaxed).max(1);
