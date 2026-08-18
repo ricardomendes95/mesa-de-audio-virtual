@@ -52,7 +52,13 @@ struct ChannelDsp {
     gain_db: Arc<AtomicU32>,
     muted: Arc<AtomicBool>,
     solo: Arc<AtomicBool>,
+    /// Pico do sinal pos-cadeia completa (OUT no medidor DYN).
     peak: Arc<AtomicU32>,
+    /// Pico do sinal cru, antes de qualquer processamento (IN no medidor DYN).
+    in_peak: Arc<AtomicU32>,
+    /// Reducao de ganho atual do compressor em dB (>=0, COMP no medidor
+    /// DYN) -- valor "instantaneo", nao acumulado como os picos acima.
+    gain_reduction_db: Arc<AtomicU32>,
     consumer: HeapCons<f32>,
     params: Arc<ChannelParams>,
 }
@@ -76,9 +82,12 @@ pub struct MeterSnapshot {
 }
 
 #[derive(Serialize, Clone, Debug)]
+#[serde(rename_all = "camelCase")]
 pub struct ChannelMeter {
     pub id: String,
     pub peak: f32,
+    pub in_peak: f32,
+    pub gain_reduction_db: f32,
 }
 
 /// Estado compartilhado, seguro entre threads (usado pelos callbacks de
@@ -301,6 +310,8 @@ impl Mixer {
             .map(|(id, h)| ChannelMeter {
                 id: id.clone(),
                 peak: f32::from_bits(h.peak.swap(0.0f32.to_bits(), Ordering::Relaxed)),
+                in_peak: f32::from_bits(h.in_peak.swap(0.0f32.to_bits(), Ordering::Relaxed)),
+                gain_reduction_db: load_f32(&h.gain_reduction_db),
             })
             .collect();
         drop(guard);
@@ -309,6 +320,17 @@ impl Mixer {
             master_peak: f32::from_bits(self.master_peak.swap(0.0f32.to_bits(), Ordering::Relaxed)),
         }
     }
+}
+
+/// Remove caracteres invalidos em nomes de arquivo do Windows
+/// (`< > : " / \ | ? *`) e espacos nas pontas, para o nome de gravacao
+/// escolhido pelo usuario nao quebrar `WavWriter::create`.
+fn sanitize_filename(name: &str) -> String {
+    name.chars()
+        .map(|c| if r#"<>:"/\|?*"#.contains(c) { '_' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 enum AudioCommand {
@@ -387,14 +409,20 @@ impl EngineHandle {
         rx.await.map_err(|_| "audio thread nao respondeu".to_string())?
     }
 
-    /// Gera o nome do arquivo (timestamp, secao 21 do doc) e inicia a
-    /// gravacao. Cria a pasta de gravacoes se ainda nao existir.
-    pub async fn start_recording(&self) -> Result<String, String> {
+    /// Gera o nome do arquivo e inicia a gravacao. Cria a pasta de
+    /// gravacoes se ainda nao existir. Se `name` for informado (sanitizado
+    /// contra caracteres invalidos em nomes de arquivo do Windows), vira o
+    /// prefixo do arquivo (`<nome>_<timestamp>.wav`); sem nome, cai no
+    /// formato padrao da secao 21 do doc (so o timestamp).
+    pub async fn start_recording(&self, name: Option<String>) -> Result<String, String> {
         let dir = self.mixer.recordings_dir.lock().unwrap().clone();
         std::fs::create_dir_all(&dir).map_err(|e| format!("nao foi possivel criar a pasta de gravacoes: {e}"))?;
 
-        // Nome no formato da secao 21 do doc de requisitos.
-        let filename = format!("{}.wav", chrono::Local::now().format("%Y-%m-%d_%H-%M-%S"));
+        let timestamp = chrono::Local::now().format("%Y-%m-%d_%H-%M-%S");
+        let filename = match name.map(|n| sanitize_filename(&n)).filter(|n| !n.is_empty()) {
+            Some(n) => format!("{n}_{timestamp}.wav"),
+            None => format!("{timestamp}.wav"),
+        };
         let path = std::path::Path::new(&dir).join(filename);
         let path_str = path.to_string_lossy().to_string();
 
@@ -703,11 +731,15 @@ fn create_channel(
     let gain_db = Arc::new(f32_atomic(0.0));
     let muted = Arc::new(AtomicBool::new(false));
     let peak = Arc::new(f32_atomic(0.0));
+    let in_peak = Arc::new(f32_atomic(0.0));
+    let gain_reduction_db = Arc::new(f32_atomic(0.0));
     let params = Arc::new(ChannelParams::default());
 
     let gain_cb = Arc::clone(&gain_db);
     let muted_cb = Arc::clone(&muted);
     let peak_cb = Arc::clone(&peak);
+    let in_peak_cb = Arc::clone(&in_peak);
+    let gr_cb = Arc::clone(&gain_reduction_db);
     let params_cb = Arc::clone(&params);
 
     // Estado interno do pipeline (coeficientes + memoria dos filtros,
@@ -776,7 +808,8 @@ fn create_channel(
                 let denoise_enabled = params_cb.denoise.enabled.load(Ordering::Relaxed);
 
                 let mut local_peak = 0.0f32;
-                let mut run_stage = |mono: f32, local_peak: &mut f32| {
+                let mut local_gr = 0.0f32;
+                let mut run_stage = |mono: f32, local_peak: &mut f32, local_gr: &mut f32| {
                     let mut sample = mono * gain;
 
                     if hpf_enabled {
@@ -794,10 +827,14 @@ fn create_channel(
                         }
                     }
                     if comp_enabled {
-                        sample = compressor.process(
+                        let (out, gr) = compressor.process(
                             sample, sample_rate, comp_threshold, comp_ratio, comp_attack,
                             comp_release, comp_makeup,
                         );
+                        sample = out;
+                        *local_gr = gr;
+                    } else {
+                        *local_gr = 0.0;
                     }
 
                     let processed = if is_muted { 0.0 } else { sample };
@@ -805,8 +842,10 @@ fn create_channel(
                     let _ = producer.try_push(processed);
                 };
 
+                let mut local_in_peak = 0.0f32;
                 for frame in data.chunks(in_channels) {
                     let mono = frame.iter().sum::<f32>() / in_channels as f32;
+                    local_in_peak = local_in_peak.max(mono.abs());
 
                     if denoise_enabled {
                         // nnnoiseless espera amostras PCM16 (escala -32768..32767),
@@ -816,18 +855,23 @@ fn create_channel(
                             denoiser.process_frame(&mut denoise_out, &denoise_in);
                             denoise_in.clear();
                             for &s in denoise_out.iter() {
-                                run_stage((s / 32768.0).clamp(-1.0, 1.0), &mut local_peak);
+                                run_stage((s / 32768.0).clamp(-1.0, 1.0), &mut local_peak, &mut local_gr);
                             }
                         }
                     } else {
                         denoise_in.clear();
-                        run_stage(mono, &mut local_peak);
+                        run_stage(mono, &mut local_peak, &mut local_gr);
                     }
                 }
                 let prev = load_f32(&peak_cb);
                 if local_peak > prev {
                     store_f32(&peak_cb, local_peak);
                 }
+                let prev_in = load_f32(&in_peak_cb);
+                if local_in_peak > prev_in {
+                    store_f32(&in_peak_cb, local_in_peak);
+                }
+                store_f32(&gr_cb, local_gr);
             },
             move |err| eprintln!("Erro no canal de entrada: {err}"),
             None,
@@ -849,6 +893,8 @@ fn create_channel(
             muted,
             solo: Arc::new(AtomicBool::new(false)),
             peak,
+            in_peak,
+            gain_reduction_db,
             consumer,
             params,
         },

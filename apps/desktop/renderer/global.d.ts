@@ -85,7 +85,7 @@ export type EngineEvent =
   | { type: "channelRemoved"; channelId: string }
   | {
       type: "meters";
-      channels: { id: string; peak: number }[];
+      channels: { id: string; peak: number; inPeak: number; gainReductionDb: number }[];
       masterPeak: number;
       recordingActive: boolean;
       recordingElapsedSeconds: number;
@@ -151,6 +151,10 @@ declare global {
     vbCable?: {
       /** Roda o instalador do driver VB-CABLE empacotado com o app (pede elevacao via UAC). */
       install: () => Promise<{ ok: boolean; error?: string; rebootRequired?: boolean }>;
+    };
+    mixerRecordings?: {
+      getDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
+      chooseDir: () => Promise<{ ok: boolean; dir?: string; error?: string }>;
     };
     mixerSession?: {
       save: (session: Omit<PersistedSession, "version">) => Promise<{ ok: boolean; error?: string }>;

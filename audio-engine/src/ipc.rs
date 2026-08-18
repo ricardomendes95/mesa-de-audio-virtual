@@ -140,7 +140,9 @@ enum ClientCommand {
     SetRecordingsDir {
         path: String,
     },
-    StartRecording,
+    StartRecording {
+        name: Option<String>,
+    },
     StopRecording,
 }
 
@@ -350,7 +352,7 @@ async fn handle_command(engine: &Arc<EngineHandle>, cmd: ClientCommand) -> Serve
                 Err(message) => ServerEvent::Error { message },
             }
         }
-        ClientCommand::StartRecording => match engine.start_recording().await {
+        ClientCommand::StartRecording { name } => match engine.start_recording(name).await {
             Ok(path) => ServerEvent::RecordingStarted { path },
             Err(message) => ServerEvent::Error { message },
         },

@@ -31,6 +31,13 @@ const vbCable = {
 
 contextBridge.exposeInMainWorld("vbCable", vbCable);
 
+const recordings = {
+  getDir: () => ipcRenderer.invoke("recordings:getDir"),
+  chooseDir: () => ipcRenderer.invoke("recordings:chooseDir"),
+};
+
+contextBridge.exposeInMainWorld("mixerRecordings", recordings);
+
 const scenes = {
   list: () => ipcRenderer.invoke("scenes:list"),
   save: (name: string, data: unknown) => ipcRenderer.invoke("scenes:save", name, data),

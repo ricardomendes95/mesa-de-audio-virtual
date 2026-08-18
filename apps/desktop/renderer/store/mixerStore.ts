@@ -74,6 +74,8 @@ interface MixerState {
   channels: Record<string, EngineChannelSummary>;
   channelOrder: string[];
   peaks: Record<string, number>;
+  inPeaks: Record<string, number>;
+  gainReductions: Record<string, number>;
   masterPeak: number;
   masterGainDb: number;
   outputDeviceName: string;
@@ -89,6 +91,11 @@ interface MixerState {
   recordingActive: boolean;
   recordingElapsedSeconds: number;
   lastRecordingPath: string | null;
+  recordingsDir: string;
+  nextRecordingName: string;
+  setNextRecordingName: (name: string) => void;
+  refreshRecordingsDir: () => Promise<void>;
+  chooseRecordingsDir: () => Promise<void>;
   /** Canais salvos cujo dispositivo nao foi encontrado ao restaurar a sessao (secao 41 do doc). */
   offlineChannels: PersistedChannelConfig[];
   /** deviceId -> fila de configs salvas aguardando o evento channelCreated correspondente. */
@@ -177,6 +184,8 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   channels: {},
   channelOrder: [],
   peaks: {},
+  inPeaks: {},
+  gainReductions: {},
   masterPeak: 0,
   masterGainDb: 0,
   outputDeviceName: "",
@@ -192,6 +201,8 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   recordingActive: false,
   recordingElapsedSeconds: 0,
   lastRecordingPath: null,
+  recordingsDir: "",
+  nextRecordingName: "",
   offlineChannels: [],
   pendingRestorations: {},
   hasRestoredSession: false,
@@ -407,9 +418,17 @@ export const useMixerStore = create<MixerState>((set, get) => ({
       }
       case "meters": {
         const peaks: Record<string, number> = {};
-        for (const m of event.channels) peaks[m.id] = m.peak;
+        const inPeaks: Record<string, number> = {};
+        const gainReductions: Record<string, number> = {};
+        for (const m of event.channels) {
+          peaks[m.id] = m.peak;
+          inPeaks[m.id] = m.inPeak;
+          gainReductions[m.id] = m.gainReductionDb;
+        }
         set({
           peaks,
+          inPeaks,
+          gainReductions,
           masterPeak: event.masterPeak,
           recordingActive: event.recordingActive,
           recordingElapsedSeconds: event.recordingElapsedSeconds,
@@ -493,6 +512,18 @@ export const useMixerStore = create<MixerState>((set, get) => ({
   setReverb: (patch) => send({ type: "setReverb", ...patch }),
   setDelay: (patch) => send({ type: "setDelay", ...patch }),
   setChorus: (patch) => send({ type: "setChorus", ...patch }),
-  startRecording: () => send({ type: "startRecording" }),
+  setNextRecordingName: (name) => set({ nextRecordingName: name }),
+  refreshRecordingsDir: async () => {
+    const result = await window.mixerRecordings?.getDir();
+    if (result?.ok && result.dir) set({ recordingsDir: result.dir });
+  },
+  chooseRecordingsDir: async () => {
+    const result = await window.mixerRecordings?.chooseDir();
+    if (result?.ok && result.dir) set({ recordingsDir: result.dir });
+  },
+  startRecording: () => {
+    const name = get().nextRecordingName.trim();
+    send({ type: "startRecording", name: name || undefined });
+  },
   stopRecording: () => send({ type: "stopRecording" }),
 }));

@@ -140,6 +140,9 @@ impl Compressor {
         Compressor { envelope_db: -120.0 }
     }
 
+    /// Retorna a amostra processada e a reducao de ganho aplicada nesse
+    /// instante (em dB, sempre >= 0) -- usada pelo medidor COMP da UI
+    /// (ver `docs/imagens/dyn.png`, coluna IN/OUT/COMP ao lado do grafico).
     #[allow(clippy::too_many_arguments)]
     pub fn process(
         &mut self,
@@ -150,7 +153,7 @@ impl Compressor {
         attack_ms: f32,
         release_ms: f32,
         makeup_db: f32,
-    ) -> f32 {
+    ) -> (f32, f32) {
         let input_db = 20.0 * x.abs().max(1e-8).log10();
 
         let coeff = if input_db > self.envelope_db {
@@ -167,7 +170,7 @@ impl Compressor {
             0.0
         };
 
-        x * 10f32.powf((makeup_db - gain_reduction_db) / 20.0)
+        (x * 10f32.powf((makeup_db - gain_reduction_db) / 20.0), gain_reduction_db)
     }
 }
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useMixerStore } from "../store/mixerStore";
 
 /**
@@ -25,9 +25,18 @@ export function SidePanel() {
   const setVirtualOutputEnabled = useMixerStore((s) => s.setVirtualOutputEnabled);
   const installVBCable = useMixerStore((s) => s.installVBCable);
   const refreshAll = useMixerStore((s) => s.refreshAll);
+  const recordingsDir = useMixerStore((s) => s.recordingsDir);
+  const nextRecordingName = useMixerStore((s) => s.nextRecordingName);
+  const setNextRecordingName = useMixerStore((s) => s.setNextRecordingName);
+  const refreshRecordingsDir = useMixerStore((s) => s.refreshRecordingsDir);
+  const chooseRecordingsDir = useMixerStore((s) => s.chooseRecordingsDir);
 
   const [installing, setInstalling] = useState(false);
   const [installError, setInstallError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void refreshRecordingsDir();
+  }, [refreshRecordingsDir]);
 
   const vbCableDetected = outputDevices.some((d) => isVirtualDevice(d.name));
 
@@ -104,6 +113,35 @@ export function SidePanel() {
         normalmente (as duas saidas sao independentes). Em OBS/Discord/Zoom/Teams, selecione &quot;CABLE Output
         (VB-Audio Virtual Cable)&quot; como microfone. Driver: VB-Audio VB-CABLE (vb-cable.com), doacao bem-vinda.
       </p>
+
+      <h3>💾 Gravação</h3>
+      <div style={{ display: "flex", gap: 4, marginBottom: 4 }}>
+        <span
+          title={recordingsDir}
+          style={{
+            flex: 1,
+            fontSize: 11,
+            color: "#aaa",
+            overflow: "hidden",
+            textOverflow: "ellipsis",
+            whiteSpace: "nowrap",
+            alignSelf: "center",
+          }}
+        >
+          {recordingsDir || "carregando..."}
+        </span>
+        <button className="topbar-btn" style={{ fontSize: 10, padding: "3px 6px" }} onClick={() => chooseRecordingsDir()}>
+          Escolher pasta
+        </button>
+      </div>
+      <input
+        type="text"
+        placeholder="Nome do arquivo (opcional)"
+        value={nextRecordingName}
+        onChange={(e) => setNextRecordingName(e.target.value)}
+        className="output-select"
+        style={{ marginBottom: 8 }}
+      />
 
       <h3>Entradas disponiveis</h3>
       {inputDevices.length === 0 && <p style={{ fontSize: 12, color: "#666" }}>Nenhum dispositivo detectado.</p>}

@@ -1,10 +1,11 @@
-import { app, BrowserWindow, ipcMain } from "electron";
+import { app, BrowserWindow, ipcMain, dialog } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
 import WebSocket from "ws";
 import { openDatabase, closeDatabase } from "./db";
 import { loadCurrentSession, saveCurrentSession, PersistedSession } from "./session";
+import { getRecordingsDir, setRecordingsDir as persistRecordingsDir } from "./settings";
 import * as scenes from "./scenes";
 import { installVBCable } from "./vbcable";
 
@@ -60,14 +61,19 @@ function startEngineProcess() {
   });
 }
 
+/** Pasta de gravacoes atual: a escolhida pelo usuario (persistida em
+ * settings.ts), ou o padrao dentro do userData se ele nunca escolheu uma. */
+function resolveRecordingsDir(): string {
+  return getRecordingsDir() ?? path.join(app.getPath("userData"), "recordings");
+}
+
 function connectToEngine() {
   ws = new WebSocket(IPC_URL);
 
   ws.on("open", () => {
     console.log("[main] Conectado ao Audio Engine via IPC.");
     mainWindow?.webContents.send("engine:connection", { connected: true });
-    const recordingsDir = path.join(app.getPath("userData"), "recordings");
-    ws?.send(JSON.stringify({ type: "setRecordingsDir", path: recordingsDir }));
+    ws?.send(JSON.stringify({ type: "setRecordingsDir", path: resolveRecordingsDir() }));
   });
 
   ws.on("message", (data) => {
@@ -136,6 +142,26 @@ function wrapHandler<T extends unknown[]>(fn: (...args: T) => unknown) {
     }
   };
 }
+
+ipcMain.handle("recordings:getDir", () => ({ ok: true, dir: resolveRecordingsDir() }));
+
+ipcMain.handle("recordings:chooseDir", async () => {
+  if (!mainWindow) return { ok: false, error: "janela indisponivel" };
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ["openDirectory", "createDirectory"],
+    defaultPath: resolveRecordingsDir(),
+    title: "Escolher pasta para salvar as gravações",
+  });
+  if (result.canceled || result.filePaths.length === 0) {
+    return { ok: false, error: "cancelado" };
+  }
+  const dir = result.filePaths[0];
+  persistRecordingsDir(dir);
+  if (ws && ws.readyState === WebSocket.OPEN) {
+    ws.send(JSON.stringify({ type: "setRecordingsDir", path: dir }));
+  }
+  return { ok: true, dir };
+});
 
 ipcMain.handle("vbcable:install", async () => {
   try {

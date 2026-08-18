@@ -7,6 +7,7 @@ import { VertSlider } from "./EqGraph";
 
 const AXIS_MIN = -80;
 const AXIS_MAX = 0;
+const AXIS_MARKS = [-80, -60, -40, -20, 0];
 
 function toPct(v: number) {
   return ((Math.max(AXIS_MIN, Math.min(AXIS_MAX, v)) - AXIS_MIN) / (AXIS_MAX - AXIS_MIN)) * 100;
@@ -25,9 +26,26 @@ function transferCurve(threshold: number, ratio: number) {
   return `M${points.join(" L")}`;
 }
 
+/** Mapeia um nivel linear (0..1, ja em escala de picos do motor) para % de
+ * altura de barra, na mesma faixa -60..0dB usada pelos VU meters da mesa. */
+function levelToPercent(level: number): number {
+  if (level <= 0.0001) return 0;
+  const db = 20 * Math.log10(level);
+  const clamped = Math.max(-60, Math.min(0, db));
+  return ((clamped + 60) / 60) * 100;
+}
+
+/** Reducao de ganho do compressor (0..24dB) para % de altura de barra. */
+function gainReductionToPercent(db: number): number {
+  return Math.max(0, Math.min(100, (db / 24) * 100));
+}
+
 export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
   const setGate = useMixerStore((s) => s.setGate);
   const setCompressor = useMixerStore((s) => s.setCompressor);
+  const inPeak = useMixerStore((s) => s.inPeaks[channel.id] ?? 0);
+  const outPeak = useMixerStore((s) => s.peaks[channel.id] ?? 0);
+  const gainReductionDb = useMixerStore((s) => s.gainReductions[channel.id] ?? 0);
   const plotRef = useRef<HTMLDivElement>(null);
   const dragging = useRef<"threshold" | "gate" | null>(null);
 
@@ -63,10 +81,19 @@ export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
   const curvePath = transferCurve(compressor.thresholdDb, compressor.ratio);
 
   return (
-    <div className="eq-layout">
+    <div className="dyn-layout">
       <div className="dyn-plot" ref={plotRef}>
         <div className="dyn-gate-zone" style={{ width: `${toPct(gate.thresholdDb)}%`, opacity: gate.enabled ? 1 : 0.25 }} />
-        <div className="eq-hline zero" style={{ top: "0%" }} />
+        {AXIS_MARKS.map((v) => (
+          <div key={`x${v}`} className="eq-vline" style={{ left: `${toPct(v)}%` }}>
+            <span>{v}</span>
+          </div>
+        ))}
+        {AXIS_MARKS.map((v) => (
+          <div key={`y${v}`} className={`eq-hline ${v === 0 ? "zero" : ""}`} style={{ top: `${100 - toPct(v)}%` }}>
+            <span>{v}</span>
+          </div>
+        ))}
         <svg className="eq-curve-svg" viewBox="0 0 100 100" preserveAspectRatio="none">
           <line x1="0" y1="100" x2="100" y2="0" stroke="#3a3e48" strokeWidth="0.4" vectorEffect="non-scaling-stroke" />
           <path
@@ -98,26 +125,46 @@ export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
         </div>
       </div>
 
-      <div className="eq-side">
-        <div className="eq-side-title">GATE</div>
-        <VertSlider label="THRESH" unit="dB" value={gate.thresholdDb} min={-80} max={0} onChange={(v) => setGate(channel.id, { thresholdDb: v })} />
-        <button className={`mute-btn ${gate.enabled ? "active" : ""}`} onClick={() => setGate(channel.id, { enabled: !gate.enabled })}>
-          {gate.enabled ? "ON" : "OFF"}
-        </button>
-
-        <div className="eq-side-title" style={{ marginTop: 16 }}>
-          COMPRESSOR
+      <div className="dyn-meters">
+        <div className="dyn-meter-col">
+          <div className="vu-meter dyn-meter-bar">
+            <div className="vu-meter-fill" style={{ height: `${levelToPercent(inPeak)}%` }} />
+          </div>
+          <span className="dyn-meter-label">IN</span>
         </div>
-        <VertSlider label="RATIO" unit=":1" value={compressor.ratio} min={1} max={20} step={0.5} onChange={(v) => setCompressor(channel.id, { ratio: v })} />
-        <VertSlider label="ATTACK" unit="ms" value={compressor.attackMs} min={0.1} max={200} step={0.5} onChange={(v) => setCompressor(channel.id, { attackMs: v })} />
-        <VertSlider label="RELEASE" unit="ms" value={compressor.releaseMs} min={5} max={2000} step={5} onChange={(v) => setCompressor(channel.id, { releaseMs: v })} />
-        <VertSlider label="GAIN" unit="dB" value={compressor.makeupDb} min={0} max={24} step={0.5} onChange={(v) => setCompressor(channel.id, { makeupDb: v })} />
-        <button
-          className={`mute-btn ${compressor.enabled ? "active" : ""}`}
-          onClick={() => setCompressor(channel.id, { enabled: !compressor.enabled })}
-        >
-          {compressor.enabled ? "ON" : "OFF"}
-        </button>
+        <div className="dyn-meter-col">
+          <div className="vu-meter dyn-meter-bar">
+            <div className="vu-meter-fill" style={{ height: `${levelToPercent(outPeak)}%` }} />
+          </div>
+          <span className="dyn-meter-label">OUT</span>
+        </div>
+        <div className="dyn-meter-col">
+          <div className="vu-meter dyn-meter-bar comp">
+            <div className="vu-meter-fill comp-fill" style={{ height: `${gainReductionToPercent(gainReductionDb)}%` }} />
+          </div>
+          <span className="dyn-meter-label">COMP</span>
+        </div>
+      </div>
+
+      <div className="dyn-side">
+        <div className="dyn-slider-row">
+          <VertSlider label="GATE" unit="dB" value={gate.thresholdDb} min={-80} max={0} onChange={(v) => setGate(channel.id, { thresholdDb: v })} />
+          <VertSlider label="RATIO" unit=":1" value={compressor.ratio} min={1} max={20} step={0.5} onChange={(v) => setCompressor(channel.id, { ratio: v })} />
+          <VertSlider label="ATTACK" unit="ms" value={compressor.attackMs} min={0.1} max={200} step={0.5} onChange={(v) => setCompressor(channel.id, { attackMs: v })} />
+          <VertSlider label="RELEASE" unit="ms" value={compressor.releaseMs} min={5} max={2000} step={5} onChange={(v) => setCompressor(channel.id, { releaseMs: v })} />
+          <VertSlider label="GAIN" unit="dB" value={compressor.makeupDb} min={0} max={24} step={0.5} onChange={(v) => setCompressor(channel.id, { makeupDb: v })} />
+        </div>
+        <div className="dyn-toggle-row">
+          <button className={`mute-btn ${gate.enabled ? "active" : ""}`} onClick={() => setGate(channel.id, { enabled: !gate.enabled })}>
+            GATE {gate.enabled ? "ON" : "OFF"}
+          </button>
+          <button
+            className={`mute-btn ${compressor.enabled ? "active" : ""}`}
+            onClick={() => setCompressor(channel.id, { enabled: !compressor.enabled })}
+          >
+            COMP {compressor.enabled ? "ON" : "OFF"}
+          </button>
+        </div>
       </div>
 
       <div className="eq-footer dyn-footer">
