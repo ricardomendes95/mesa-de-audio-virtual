@@ -57,16 +57,31 @@ export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
     return fromPctX(((e.clientX - rect.left) / rect.width) * 100);
   }
 
+  // O ponto G se move de baixo pra cima (quanto mais alto, maior o gate),
+  // igual ao slider vertical -- diferente do T (threshold do compressor),
+  // que continua deslizando ao longo da curva diagonal (eixo X).
+  function yFromEvent(e: { clientY: number }) {
+    const rect = plotRef.current?.getBoundingClientRect();
+    if (!rect) return null;
+    const topPct = ((e.clientY - rect.top) / rect.height) * 100;
+    return fromPctX(100 - topPct);
+  }
+
   function startDrag(kind: "threshold" | "gate") {
     return (e: ReactPointerEvent) => {
       e.stopPropagation();
       dragging.current = kind;
       const move = (ev: PointerEvent) => {
-        const x = xFromEvent(ev);
-        if (x === null || dragging.current === null) return;
-        const rounded = Math.round(x);
-        if (dragging.current === "threshold") setCompressor(channel.id, { thresholdDb: Math.max(-60, rounded) });
-        else setGate(channel.id, { thresholdDb: rounded });
+        if (dragging.current === null) return;
+        if (dragging.current === "threshold") {
+          const x = xFromEvent(ev);
+          if (x === null) return;
+          setCompressor(channel.id, { thresholdDb: Math.max(-60, Math.round(x)) });
+        } else {
+          const y = yFromEvent(ev);
+          if (y === null) return;
+          setGate(channel.id, { thresholdDb: Math.round(y) });
+        }
       };
       const up = () => {
         dragging.current = null;
@@ -83,7 +98,7 @@ export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
   return (
     <div className="dyn-layout">
       <div className="dyn-plot" ref={plotRef}>
-        <div className="dyn-gate-zone" style={{ width: `${toPct(gate.thresholdDb)}%`, opacity: gate.enabled ? 1 : 0.25 }} />
+        <div className="dyn-gate-zone" style={{ height: `${toPct(gate.thresholdDb)}%`, opacity: gate.enabled ? 1 : 0.25 }} />
         {AXIS_MARKS.map((v) => (
           <div key={`x${v}`} className="eq-vline" style={{ left: `${toPct(v)}%` }}>
             <span>{v}</span>
@@ -107,7 +122,7 @@ export function DynGraph({ channel }: { channel: EngineChannelSummary }) {
 
         <div
           className="eq-point gate-point"
-          style={{ left: `${toPct(gate.thresholdDb)}%`, top: "100%", opacity: gate.enabled ? 1 : 0.4 }}
+          style={{ left: "6%", top: `${100 - toPct(gate.thresholdDb)}%`, opacity: gate.enabled ? 1 : 0.4 }}
           onPointerDown={startDrag("gate")}
         >
           G

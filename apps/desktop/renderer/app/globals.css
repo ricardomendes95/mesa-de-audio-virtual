@@ -662,7 +662,6 @@ label.edit-field input[type="range"] {
 }
 .eq-point.gate-point {
   background: #2ecc71;
-  margin-top: -22px;
 }
 .eq-point.threshold-point {
   background: #e67e22;
@@ -799,10 +798,10 @@ label.edit-field input[type="range"] {
 .dyn-gate-zone {
   position: absolute;
   left: 0;
-  top: 0;
+  right: 0;
   bottom: 0;
   background: rgba(46, 204, 113, 0.12);
-  border-right: 1px dashed rgba(46, 204, 113, 0.5);
+  border-top: 1px dashed rgba(46, 204, 113, 0.5);
 }
 
 .dyn-footer {
