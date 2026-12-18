@@ -381,7 +381,8 @@ impl Mixer {
         if !self.latency_probe_active.load(Ordering::Relaxed) {
             return None;
         }
-        if let Some(detected) = *self.latency_probe_detected_at.lock().unwrap() {
+        let detected_at = *self.latency_probe_detected_at.lock().unwrap();
+        if let Some(detected) = detected_at {
             let injected = self.latency_probe_injected_at.lock().unwrap().unwrap_or(detected);
             let ms = detected.saturating_duration_since(injected).as_secs_f32() * 1000.0;
             self.clear_latency_probe();
@@ -655,6 +656,16 @@ fn audio_thread_main(
 /// caimos no `BufferSize::Default` de sempre, sem tentar forcar nada.
 const LOW_LATENCY_FRAMES: cpal::FrameCount = 256;
 
+/// Tamanho dos ring buffers "elasticos" entre callbacks de audio com clocks
+/// independentes (captura -> thread de mixagem, thread de mixagem -> saida
+/// relay). Antes eram desproporcionais (~200ms na entrada, ~170ms na saida)
+/// para absorver deriva de clock sem estourar -- mas isso deixa a latencia
+/// medida (ver `Mixer::arm_latency_probe`) crescer sem limite conforme o
+/// buffer enche aos poucos, em vez de estabilizar. 1024 amostras (~21ms a
+/// 48kHz) da folga de sobra pra jitter de agendamento (o buffer de hardware
+/// e 256 amostras, ~5ms) enquanto limita o pior caso de latencia acumulada.
+const ELASTIC_RING_FRAMES: usize = 1024;
+
 /// Deriva um `StreamConfig` com buffer pequeno a partir do config padrao do
 /// dispositivo, clampado ao range que ele proprio anuncia suportar -- pedido
 /// do usuario pra cortar a latencia de hardware entre microfone e retorno
@@ -686,7 +697,7 @@ fn open_relay_stream(
     println!("Saida '{}': buffer = {:?}", device.name().unwrap_or_default(), stream_config.buffer_size);
     let out_channels = stream_config.channels as usize;
 
-    let ring = HeapRb::<f32>::new(8192);
+    let ring = HeapRb::<f32>::new(ELASTIC_RING_FRAMES);
     let (producer, mut consumer) = ring.split();
 
     let stream = device
@@ -883,9 +894,7 @@ fn create_channel(
     println!("Entrada '{}': buffer = {:?}", device.name().unwrap_or_default(), stream_config.buffer_size);
     let in_channels = stream_config.channels as usize;
     let sample_rate = stream_config.sample_rate.0 as f32;
-    let out_sr = mixer.output_sample_rate.load(Ordering::Relaxed).max(1);
-
-    let ring = HeapRb::<f32>::new(((out_sr as usize) / 5).max(4096));
+    let ring = HeapRb::<f32>::new(ELASTIC_RING_FRAMES);
     let (mut producer, consumer) = ring.split();
 
     let gain_db = Arc::new(f32_atomic(0.0));
