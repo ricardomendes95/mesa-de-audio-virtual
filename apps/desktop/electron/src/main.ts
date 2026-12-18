@@ -2,6 +2,7 @@ import { app, BrowserWindow, ipcMain, dialog } from "electron";
 import { ChildProcess, spawn } from "node:child_process";
 import path from "node:path";
 import fs from "node:fs";
+import http from "node:http";
 import WebSocket from "ws";
 import { openDatabase, closeDatabase } from "./db";
 import { loadCurrentSession, saveCurrentSession, PersistedSession } from "./session";
@@ -16,16 +17,33 @@ let mainWindow: BrowserWindow | null = null;
 let engineProcess: ChildProcess | null = null;
 let ws: WebSocket | null = null;
 let reconnectTimer: NodeJS.Timeout | null = null;
+let isQuitting = false;
+
+/** Evita "Object has been destroyed": eventos assincronos do WebSocket (ex.
+ * "close" disparado ao derrubarmos a conexao no before-quit) podem chegar
+ * depois que a janela ja foi destruida pelo window-all-closed. */
+function safeSend(channel: string, payload: unknown) {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send(channel, payload);
+  }
+}
 
 /**
- * Localiza o binario do Audio Engine (crate Rust) relativo ao repo.
- * Em dev, o repo fica 3 niveis acima de apps/desktop/electron/dist/main.js.
+ * Localiza o binario do Audio Engine (crate Rust). Em dev, relativo ao repo
+ * (3 niveis acima de apps/desktop/electron/dist/main.js). Empacotado, o
+ * electron-builder copia o .exe para `resources/engine/` (extraResources).
  */
 function resolveEnginePath(): string | null {
-  const candidates = [
-    path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "debug", "audio-engine.exe"),
-    path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "release", "audio-engine.exe"),
-  ];
+  const candidates = IS_DEV
+    ? [
+        path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "debug", "audio-engine.exe"),
+        path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "release", "audio-engine.exe"),
+      ]
+    : [
+        path.join(process.resourcesPath, "engine", "audio-engine.exe"),
+        // pacote portatil (zip da release): engine ao lado do app
+        path.join(__dirname, "..", "..", "..", "..", "audio-engine", "target", "release", "audio-engine.exe"),
+      ];
   return candidates.find((p) => fs.existsSync(p)) ?? null;
 }
 
@@ -72,22 +90,22 @@ function connectToEngine() {
 
   ws.on("open", () => {
     console.log("[main] Conectado ao Audio Engine via IPC.");
-    mainWindow?.webContents.send("engine:connection", { connected: true });
+    safeSend("engine:connection", { connected: true });
     ws?.send(JSON.stringify({ type: "setRecordingsDir", path: resolveRecordingsDir() }));
   });
 
   ws.on("message", (data) => {
     try {
       const parsed = JSON.parse(data.toString());
-      mainWindow?.webContents.send("engine:event", parsed);
+      safeSend("engine:event", parsed);
     } catch (e) {
       console.error("[main] Mensagem IPC invalida:", e);
     }
   });
 
   ws.on("close", () => {
-    mainWindow?.webContents.send("engine:connection", { connected: false });
-    scheduleReconnect();
+    safeSend("engine:connection", { connected: false });
+    if (!isQuitting) scheduleReconnect();
   });
 
   ws.on("error", () => {
@@ -182,11 +200,69 @@ ipcMain.handle("snapshots:save", wrapHandler((name: string, data: unknown) => sc
 ipcMain.handle("snapshots:rename", wrapHandler((id: string, name: string) => scenes.renameSnapshot(id, name)));
 ipcMain.handle("snapshots:delete", wrapHandler((id: string) => scenes.deleteSnapshot(id)));
 
-function createWindow() {
+const MIME_TYPES: Record<string, string> = {
+  ".html": "text/html",
+  ".js": "text/javascript",
+  ".css": "text/css",
+  ".json": "application/json",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".ico": "image/x-icon",
+  ".woff": "font/woff",
+  ".woff2": "font/woff2",
+};
+
+/**
+ * Serve o export estatico do Next.js (renderer/out) via HTTP local em vez de
+ * `file://`. Necessario porque o Next gera os assets com caminhos absolutos
+ * (`/_next/...`), que sob `file://` resolvem para a raiz do sistema de
+ * arquivos (`C:\_next\...`) e quebram CSS/JS inteiros -- sintoma visto no
+ * app empacotado: layout sem estilo e "Audio Engine desconectado" porque o
+ * bundle JS (que faz a ponte IPC) nunca carregava.
+ */
+function startStaticServer(rootDir: string): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const server = http.createServer((req, res) => {
+      const reqPath = decodeURIComponent((req.url ?? "/").split("?")[0]);
+      let filePath = path.join(rootDir, reqPath === "/" ? "index.html" : reqPath);
+      if (!filePath.startsWith(rootDir)) {
+        res.writeHead(403);
+        res.end();
+        return;
+      }
+      if (fs.existsSync(filePath) && fs.statSync(filePath).isDirectory()) {
+        filePath = path.join(filePath, "index.html");
+      }
+      fs.readFile(filePath, (err, data) => {
+        if (err) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const ext = path.extname(filePath);
+        res.writeHead(200, { "Content-Type": MIME_TYPES[ext] ?? "application/octet-stream" });
+        res.end(data);
+      });
+    });
+    server.listen(0, "127.0.0.1", () => {
+      const address = server.address();
+      if (address && typeof address === "object") {
+        resolve(address.port);
+      } else {
+        reject(new Error("Falha ao iniciar servidor estatico local."));
+      }
+    });
+    server.on("error", reject);
+  });
+}
+
+function createWindow(prodServerPort: number | null) {
   mainWindow = new BrowserWindow({
     width: 1600,
     height: 720,
     backgroundColor: "#111318",
+    icon: path.join(__dirname, "..", "build", "icon.ico"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -202,26 +278,30 @@ function createWindow() {
   // Reenviar o estado atual a cada carregamento da pagina resolve isso
   // de forma definitiva, sem depender de vencer a corrida.
   mainWindow.webContents.on("did-finish-load", () => {
-    mainWindow?.webContents.send("engine:connection", {
-      connected: ws?.readyState === WebSocket.OPEN,
-    });
+    safeSend("engine:connection", { connected: ws?.readyState === WebSocket.OPEN });
   });
 
   if (IS_DEV) {
     mainWindow.loadURL("http://localhost:3000");
   } else {
-    mainWindow.loadFile(path.join(__dirname, "..", "..", "renderer", "out", "index.html"));
+    mainWindow.loadURL(`http://127.0.0.1:${prodServerPort}`);
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   openDatabase();
   startEngineProcess();
   connectToEngine();
-  createWindow();
+
+  let prodServerPort: number | null = null;
+  if (!IS_DEV) {
+    const rendererDir = path.join(__dirname, "..", "..", "renderer", "out");
+    prodServerPort = await startStaticServer(rendererDir);
+  }
+  createWindow(prodServerPort);
 
   app.on("activate", () => {
-    if (BrowserWindow.getAllWindows().length === 0) createWindow();
+    if (BrowserWindow.getAllWindows().length === 0) createWindow(prodServerPort);
   });
 });
 
@@ -230,6 +310,7 @@ app.on("window-all-closed", () => {
 });
 
 app.on("before-quit", () => {
+  isQuitting = true;
   if (reconnectTimer) clearTimeout(reconnectTimer);
   ws?.close();
   if (engineProcess && !engineProcess.killed) {

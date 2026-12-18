@@ -7,7 +7,8 @@
     "build": "tsc -p tsconfig.json",
     "dev": "tsc -p tsconfig.json --watch",
     "start": "electron .",
-    "rebuild-native": "node scripts/rebuild-native.js"
+    "rebuild-native": "node scripts/rebuild-native.js",
+    "dist": "electron-builder --win --x64"
   },
   "dependencies": {
     "better-sqlite3": "^11.3.0",
@@ -19,6 +20,54 @@
     "@types/node": "^22.0.0",
     "@types/ws": "^8.5.10",
     "electron": "^33.0.0",
+    "electron-builder": "^25.1.8",
     "typescript": "^5.6.0"
+  },
+  "build": {
+    "appId": "dev.ricardomendes.mesa-audio-virtual",
+    "productName": "Mesa de Audio Virtual",
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/better-sqlite3/**/*"
+    ],
+    "npmRebuild": false,
+    "directories": {
+      "output": "../../../release"
+    },
+    "files": [
+      "dist/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../renderer/out",
+        "to": "renderer/out"
+      },
+      {
+        "from": "../../../audio-engine/target/release/audio-engine.exe",
+        "to": "engine/audio-engine.exe"
+      },
+      {
+        "from": "resources/vbcable",
+        "to": "vbcable"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true
+    }
   }
 }

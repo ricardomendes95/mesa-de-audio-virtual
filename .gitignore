@@ -3,6 +3,7 @@ node_modules/
 out/
 dist/
 build/
+!apps/desktop/electron/build/
 target/
 *.log
 .DS_Store
@@ -13,6 +14,7 @@ Thumbs.db
 # Electron
 apps/desktop/out/
 apps/desktop/dist/
+release/
 
 # App data (persistência local, gravações)
 app-data/

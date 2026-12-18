@@ -10,7 +10,8 @@
   "scripts": {
     "build:engine": "cargo build --manifest-path audio-engine/Cargo.toml",
     "dev": "pnpm run build:engine && concurrently -k -n RENDERER,ELECTRON-TS,ELECTRON \"pnpm --filter @mesa/renderer dev\" \"pnpm --filter @mesa/electron dev\" \"wait-on tcp:3000 apps/desktop/electron/dist/main.js && pnpm --filter @mesa/electron start\"",
-    "stop": "node scripts/stop.js"
+    "stop": "node scripts/stop.js",
+    "build:installer": "cargo build --release --manifest-path audio-engine/Cargo.toml && pnpm --filter @mesa/renderer build && pnpm --filter @mesa/electron build && pnpm --filter @mesa/electron rebuild-native && pnpm --filter @mesa/electron dist"
   },
   "devDependencies": {
     "concurrently": "^9.0.0",
