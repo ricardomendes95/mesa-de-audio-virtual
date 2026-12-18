@@ -1,0 +1,83 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag da release (ex.: v0.1.0)"
+        required: true
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: audio-engine
+
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Compilar audio-engine
+        run: cargo build --release --manifest-path audio-engine/Cargo.toml
+
+      - name: Instalar dependencias
+        run: pnpm install --frozen-lockfile
+
+      - name: Compilar renderer (Next.js export)
+        run: pnpm --filter @mesa/renderer build
+
+      - name: Compilar processo principal (Electron)
+        run: pnpm --filter @mesa/electron build
+
+      - name: Montar pacote portatil
+        run: |
+          VERSION="${TAG#v}"
+          NAME="mesa-de-audio-virtual-${VERSION}-windows-x64"
+          ROOT="stage/$NAME"
+          APP="$ROOT/apps/desktop/electron"
+          mkdir -p "$APP" "$ROOT/apps/desktop/renderer" "$ROOT/audio-engine/target/release"
+          cp -r apps/desktop/electron/dist "$APP/dist"
+          cp -r apps/desktop/renderer/out "$ROOT/apps/desktop/renderer/out"
+          cp audio-engine/target/release/audio-engine.exe "$ROOT/audio-engine/target/release/"
+          # dependencias de runtime instaladas de forma plana (sem symlinks do pnpm)
+          node -e '
+            const p=require("./apps/desktop/electron/package.json");
+            const out={name:"mesa-de-audio-virtual",version:process.argv[1],main:"dist/main.js",
+              dependencies:{...p.dependencies,electron:p.devDependencies.electron}};
+            require("fs").writeFileSync(process.argv[2],JSON.stringify(out,null,2));
+          ' "$VERSION" "$APP/package.json"
+          (cd "$APP" && npm install --omit=dev --no-audit --no-fund)
+          ELECTRON_VERSION=$(node -p 'require("./'"$APP"'/node_modules/electron/package.json").version')
+          (cd "$APP/node_modules/better-sqlite3" && npx --yes node-gyp rebuild --target="$ELECTRON_VERSION" --arch=x64 --dist-url=https://electronjs.org/headers)
+          # exe renomeado => app.isPackaged = true (carrega o renderer estatico)
+          cp -r "$APP/node_modules/electron/dist" "$ROOT/runtime"
+          mv "$ROOT/runtime/electron.exe" "$ROOT/runtime/MesaDeAudioVirtual.exe"
+          printf '@echo off\r\ncd /d "%%~dp0"\r\nstart "" "runtime\\MesaDeAudioVirtual.exe" "apps\\desktop\\electron"\r\n' > "$ROOT/Mesa de Audio Virtual.bat"
+          mkdir -p release
+          (cd stage && 7z a -tzip "../release/$NAME.zip" "$NAME" > /dev/null)
+          cp "$ROOT/audio-engine/target/release/audio-engine.exe" "release/audio-engine-${VERSION}-windows-x64.exe"
+          ls -la release
+
+      - name: Publicar release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ env.TAG }}
+          name: Mesa de Audio Virtual ${{ env.TAG }}
+          generate_release_notes: true
+          files: release/*
